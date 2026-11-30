@@ -57,6 +57,14 @@ Both captures completed with 13 draw samples, 52 readable buffer slots and zero 
 
 The logged matrices identify the world view and perspective projection for this configuration. The next check is reconstructing and reprojecting pixels from actual device depth across moving frames, including how to handle separately moving objects and depth-writing labels. Applied jitter and in-game motion vectors remain unverified.
 
+### F12 camera reprojection
+
+Both captures saved the matching raw-depth and scene pair with 12 sampled draws, 48 readable buffer slots, and zero trace omissions each. For both frames, matching world draws 8 and 24 agreed on the view and projection. The projection stayed constant across the camera turn.
+
+An offline check decoded the 24-bit depth samples and mapped each point through the source inverse view-projection and destination view-projection. It used the traced 4096×4096 viewport, the logged half-pixel offset and the export's nearest-pixel sampling. It compared every other sample in each direction. Among overlapping samples with valid device depth, 94.7% forward and 94.1% backward agreed with the destination depth within the tolerance of 3% in view-space distance (minimum denominator of one game unit). On all overlapping valid samples, the mean absolute error per 8-bit color channel fell from 23.4 to 7.7 counts forward and from 23.6 to 8.0 backward. The all-overlap color comparison includes depth mismatches and does not filter pixels by color.
+
+This supports the screen-space convention and camera-only reprojection for static geometry on the tested setup. The captures are settled poses several seconds apart. They do not measure consecutive-frame motion, independently moving geometry or labels, jitter, or live FSR behavior.
+
 ## FFXI capture and acceptance gates
 
 1. Confirm the original launcher and wrapper run on an unmodified game setup. Record OS, GPU, driver, launcher, dgVoodoo/ReShade versions, AA, window dimensions, aspect, viewport, background dimensions, UI size, and whether ReShade effects are already active.

@@ -85,6 +85,7 @@ struct Capture {
     bool output_saved{};
     bool constants_requested{};
     bool raw_depth_requested{};
+    unsigned burst_frame{};
     unsigned scene_draws{};
     unsigned constant_samples{};
     unsigned constant_slots{};
@@ -170,6 +171,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
 {
     if (queue->get_device()->get_api() != api::device_api::d3d11) return;
     std::scoped_lock guard(lock);
+    const bool follow_burst = capture.swapchain == swapchain && capture.burst_frame == 1;
     if (capture.swapchain == swapchain) {
         active_context.store(0, std::memory_order_relaxed);
         capture.swapchain = nullptr;
@@ -177,9 +179,9 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
         if (capture.raw_depth_requested) {
             char message[210];
             std::snprintf(message, sizeof(message),
-                          "FFXI reprojection capture [prefix=ffxi-trace-%lu-%llu scene=%s device-depth=%s]",
+                          "FFXI reprojection capture [prefix=ffxi-trace-%lu-%llu scene=%s device-depth=%s burst_frame=%u]",
                           GetCurrentProcessId(), static_cast<U64>(capture.image_stamp),
-                          capture.source_saved ? "saved" : "missing", capture.depth_saved ? "saved" : "missing");
+                          capture.source_saved ? "saved" : "missing", capture.depth_saved ? "saved" : "missing", capture.burst_frame);
             reshade::log::message(capture.source_saved && capture.depth_saved ? Level::info : Level::warning, message);
         } else if (capture.image_stamp) {
             if (capture.source_saved && capture.output_saved) {
@@ -201,24 +203,27 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
                           capture.constant_samples, capture.constant_slots, capture.scene_draws);
             reshade::log::message(capture.constant_slots ? Level::info : Level::warning, message);
         }
-        finish_capture();
+        if (!capture.burst_frame) finish_capture();
     }
     if (GetForegroundWindow() != swapchain->get_hwnd()) return;
     const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     const bool image_down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
     const bool reprojection_down = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
-    const bool reprojection_requested = reprojection_down && !reprojection_key_down;
+    const bool reprojection_pressed = reprojection_down && !reprojection_key_down;
+    const bool start_burst = reprojection_pressed && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool reprojection_requested = reprojection_pressed || follow_burst;
     const bool image_requested = (image_down && !f9_down) || reprojection_requested;
     const bool constants_down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     const bool constants_requested = (constants_down && !f10_down) || reprojection_requested;
     if (((down && !f8_down) || image_requested || constants_requested) && !capture.swapchain) {
         capture.constants_requested = constants_requested;
         capture.raw_depth_requested = reprojection_requested;
+        capture.burst_frame = follow_burst ? 2u : (start_burst ? 1u : 0u);
         capture.scene_draws = capture.constant_samples = capture.constant_slots = 0;
         capture.shader_samples.fill({});
         if (constants_requested) reshade::log::message(Level::info, "FFXI constants begin");
         capture.current_target = capture.scene_target = capture.pixel_input = {};
-        capture.image_stamp = image_requested ? GetTickCount64() : 0;
+        capture.image_stamp = image_requested ? std::max<uint64_t>(GetTickCount64(), capture.image_stamp + 1) : 0;
         capture.image_output = 0;
         capture.output_pending = capture.source_saved = capture.output_saved = capture.depth_saved = false;
         capture.count = capture.omitted = 0;
@@ -349,6 +354,26 @@ void capture_constants(api::command_list* command)
     if (!capture.scene_target.id || capture.current_target.id != capture.scene_target.id) return;
     ++capture.scene_draws;
     if (!capture.vertex_shader || capture.constant_samples == 16) return;
+
+    if (capture.burst_frame) {
+        if (capture.constant_slots || capture.scene_draws % 4 != 0 || capture.constant_samples >= 8) return;
+        auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
+        ++capture.constant_samples;
+        capture.constant_slots = trace_constants::log_vertex(native, capture.vertex_shader, capture.scene_draws, true);
+        if (capture.constant_slots) {
+            D3D11_VIEWPORT viewport{};
+            UINT count = 1;
+            native->RSGetViewports(&count, &viewport);
+            if (count) {
+                char message[160];
+                std::snprintf(message, sizeof(message), "FFXI camera viewport [%.3f %.3f %.3f %.3f %.7f %.7f]",
+                              double(viewport.TopLeftX), double(viewport.TopLeftY), double(viewport.Width),
+                              double(viewport.Height), double(viewport.MinDepth), double(viewport.MaxDepth));
+                reshade::log::message(Level::info, message);
+            }
+        }
+        return;
+    }
 
     // Capture two separated draws per vertex shader so object-specific rows can
     // be distinguished from rows that remain stable across the frame.
