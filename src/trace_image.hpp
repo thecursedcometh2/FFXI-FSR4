@@ -12,12 +12,12 @@ namespace trace_image {
 
 // One-shot diagnostic. Read back the selected D3D11 texture and save a
 // bounded RGB preview. Row order is top-down to match the texture.
-inline bool save(ID3D11DeviceContext* context, uint64_t resource, uint64_t stamp,
+inline bool save(ID3D11DeviceContext* context, ID3D11Resource* source, uint64_t stamp,
                  const wchar_t* label) noexcept
 {
+    if (!source) return false;
     try {
         using Microsoft::WRL::ComPtr;
-        auto* source = reinterpret_cast<ID3D11Resource*>(static_cast<uintptr_t>(resource));
         ComPtr<ID3D11Texture2D> texture;
         if (FAILED(source->QueryInterface(IID_PPV_ARGS(&texture)))) return false;
         D3D11_TEXTURE2D_DESC desc{};

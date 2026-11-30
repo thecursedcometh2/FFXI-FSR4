@@ -265,16 +265,27 @@ void capture_images(api::command_list* command)
     const auto& target = capture.current_target;
     if (capture.output_pending) {
         capture.output_pending = false;
-        capture.output_saved = target.id && target.id == capture.image_output &&
-                               trace_image::save(native, target.id, capture.image_stamp, L"scaled");
+        if (target.id == capture.image_output) {
+            Microsoft::WRL::ComPtr<ID3D11RenderTargetView> view;
+            native->OMGetRenderTargets(1, &view, nullptr);
+            Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+            if (view) view->GetResource(&resource);
+            if (reinterpret_cast<uintptr_t>(resource.Get()) == target.id)
+                capture.output_saved = trace_image::save(native, resource.Get(), capture.image_stamp, L"scaled");
+        }
         return;
     }
     if (!capture.image_output && target.id && target.id != capture.initial_backbuffer.id &&
         target.width == capture.initial_backbuffer.width &&
         target.height == capture.initial_backbuffer.height && capture.pixel_input.id &&
         capture.pixel_input.id == capture.scene_target.id) {
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+        native->PSGetShaderResources(0, 1, &view);
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        if (view) view->GetResource(&resource);
+        if (reinterpret_cast<uintptr_t>(resource.Get()) != capture.pixel_input.id) return;
         capture.image_output = target.id;
-        capture.source_saved = trace_image::save(native, capture.pixel_input.id, capture.image_stamp, L"scene");
+        capture.source_saved = trace_image::save(native, resource.Get(), capture.image_stamp, L"scene");
         capture.output_pending = capture.source_saved;
     }
 }
