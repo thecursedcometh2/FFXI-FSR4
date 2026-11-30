@@ -184,9 +184,9 @@ Stand still with the game menu closed and press **F12** once. Turn the camera sl
 
 Open `%TEMP%` from **Win+R**. Each capture saves a `-scene.bmp` and a matching `-device-depth.bmp`. Upload both pairs and `ReShade.log` from the add-on folder. The raw depth BMP looks like false color because its RGB channels preserve the original 24-bit depth at each sampled pixel. Keep it as a BMP. Each capture logs the matching file prefix, scene/depth save status, viewport, and sampled camera constants.
 
-### Capture consecutive frames with Shift+F12
+### Capture consecutive frames with the backtick key and F2
 
-Close the menu and hold a camera-turn control so the view is already moving. While still holding it, press **Shift+F12 once** and keep turning until the two brief capture pauses are over. The character should stay in place. Upload the two matching pairs of `-scene.bmp` and `-device-depth.bmp` from `%TEMP%`, plus `ReShade.log`. The log should show `burst_frame=1` and `burst_frame=2`. The readbacks can slow these two frames, so this capture checks motion between consecutive rendered frames without measuring normal frame timing.
+Close the menu and hold a camera-turn control so the view is already moving. While still holding it, hold the physical **backtick/tilde key** (usually below Esc) and tap **F2** once and keep turning until the two brief capture pauses are over. The character should stay in place. Upload the two matching pairs of `-scene.bmp` and `-device-depth.bmp` from `%TEMP%`, plus `ReShade.log`. The log should show `burst_frame=1` and `burst_frame=2`. The readbacks can slow these two frames, so this capture checks motion between consecutive rendered frames without measuring normal frame timing.
 
 ### 3. Uninstall
 
