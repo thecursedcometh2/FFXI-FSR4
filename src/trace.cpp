@@ -264,7 +264,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
         }
         if (capture.experiment_frame && experiment.ready()) {
             const auto jitter = experiment.jitter();
-            capture.jitter.begin(queue->get_device(), jitter.x, jitter.y);
+            capture.jitter.begin(queue->get_device(), jitter.x, jitter.y, true);
         }
         capture.constants_requested = constants_requested;
         capture.shader_assembly_requested = constants_down && !f10_down && !reprojection_requested;
@@ -551,7 +551,7 @@ void map_buffer(api::device* device, api::resource resource, uint64_t offset, ui
 
 void unmap_buffer(api::device* device, api::resource resource)
 {
-    if (!active_context.load(std::memory_order_relaxed)) return;
+    if (!active_context.load(std::memory_order_relaxed) && !capture.jitter.pending_uploads()) return;
     std::scoped_lock guard(lock);
     capture.jitter.unmap(device, resource);
 }

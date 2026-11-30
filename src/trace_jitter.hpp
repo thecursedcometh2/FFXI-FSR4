@@ -4,6 +4,7 @@
 #include "trace_motion.hpp"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -15,22 +16,25 @@ inline constexpr GUID perspective_key{0x1163fdf4, 0x30bf, 0x425c, {0xbb, 0x5c, 0
 
 class Probe {
 public:
-    void begin(reshade::api::device* device, float x = offset_x, float y = offset_y)
+    void begin(reshade::api::device* device, float x = offset_x, float y = offset_y, bool stage_uploads = false)
     {
         reset();
         device_ = device;
         thread_ = GetCurrentThreadId();
         x_ = x;
         y_ = y;
+        stage_uploads_ = stage_uploads;
     }
 
     void reset()
     {
         device_ = nullptr;
         for (auto& entry : mirrors_) {
+            entry.valid = false;
+            // An upload already exposed to the game still needs its writeback.
+            if (entry.redirected) continue;
             entry.source.Reset();
             entry.mapped = nullptr;
-            entry.valid = false;
         }
         shaders_.fill({});
         replacement_.Reset();
@@ -39,20 +43,24 @@ public:
         camera = {};
     }
 
+    bool pending_uploads() const { return pending_.load(std::memory_order_relaxed) != 0; }
+
     void map(reshade::api::device* device, reshade::api::resource resource, uint64_t offset,
              reshade::api::map_access access, void** data)
     {
         if (!accepts(device) || !resource.handle) return;
         auto* source = reinterpret_cast<ID3D11Buffer*>(static_cast<uintptr_t>(resource.handle));
+        const bool discard = offset == 0 && access == reshade::api::map_access::write_discard && data && *data;
         for (auto& entry : mirrors_) {
             if (entry.source.Get() == source) {
+                if (entry.redirected) return;
                 entry.valid = false;
-                entry.mapped = offset == 0 && access == reshade::api::map_access::write_discard && data
-                             ? *data : nullptr;
+                entry.mapped = nullptr;
+                if (discard) map_upload(entry, data);
                 return;
             }
         }
-        if (offset != 0 || access != reshade::api::map_access::write_discard || !data || !*data) return;
+        if (!discard) return;
         D3D11_BUFFER_DESC desc{};
         source->GetDesc(&desc);
         if (desc.Usage != D3D11_USAGE_DYNAMIC || !(desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) ||
@@ -61,20 +69,29 @@ public:
             if (entry.source) continue;
             entry.source = source;
             entry.size = desc.ByteWidth;
-            entry.mapped = *data;
+            map_upload(entry, data);
             return;
         }
     }
 
     void unmap(reshade::api::device* device, reshade::api::resource resource)
     {
-        if (!accepts(device)) return;
+        const bool tracking = accepts(device);
+        if (!tracking && !pending_uploads()) return;
         for (auto& entry : mirrors_) {
             if (!entry.mapped || reinterpret_cast<uintptr_t>(entry.source.Get()) != resource.handle) continue;
-            std::memcpy(entry.bytes.data(), entry.mapped, entry.size);
+            if (entry.redirected) {
+                std::memcpy(entry.mapped, entry.bytes.data(), entry.size);
+                entry.redirected = false;
+                pending_.fetch_sub(1, std::memory_order_relaxed);
+            } else {
+                if (!tracking) return;
+                std::memcpy(entry.bytes.data(), entry.mapped, entry.size);
+            }
             entry.mapped = nullptr;
-            entry.valid = true;
-            ++mirrored;
+            entry.valid = tracking;
+            if (tracking) ++mirrored;
+            else entry.source.Reset();
             return;
         }
     }
@@ -158,14 +175,25 @@ private:
     struct Mirror {
         Microsoft::WRL::ComPtr<ID3D11Buffer> source;
         void* mapped{};
-        std::array<unsigned char, capacity> bytes{};
+        alignas(64) std::array<unsigned char, capacity> bytes{};
         UINT size{};
-        bool valid{};
+        bool valid{}, redirected{};
     };
     struct Shader {
         uint64_t id{};
         bool perspective{};
     };
+
+    void map_upload(Mirror& entry, void** data)
+    {
+        entry.mapped = *data;
+        if (!stage_uploads_) return;
+        // WRITE_DISCARD gives no guarantee about unwritten bytes. The game
+        // fills this ordinary memory, so Unmap only writes to the driver map.
+        *data = entry.bytes.data();
+        entry.redirected = true;
+        pending_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     bool accepts(reshade::api::device* device) const
     {
@@ -210,6 +238,8 @@ private:
     reshade::api::device* device_{};
     DWORD thread_{};
     float x_{}, y_{};
+    bool stage_uploads_{};
+    std::atomic<unsigned> pending_{};
     std::array<Mirror, 16> mirrors_{};
     std::array<Shader, 24> shaders_{};
     Microsoft::WRL::ComPtr<ID3D11Buffer> replacement_;
