@@ -65,6 +65,12 @@ An offline check decoded the 24-bit depth samples and mapped each point through 
 
 This supports the screen-space convention and camera-only reprojection for static geometry on the tested setup. The captures are settled poses several seconds apart. They do not measure consecutive-frame motion, independently moving geometry or labels, jitter, or live FSR behavior.
 
+### Consecutive camera frames
+
+The backtick/F2 capture produced both frames on the same swap chain with one readable camera slot per frame. The capture names are 47 ms apart, which includes diagnostic work. Both sampled draw 8 and reported the same perspective projection and 4096×4096 viewport. The view matrix changed as the camera turned.
+
+Using the offline test above, 99.38% of valid overlapping samples agreed with the destination depth in each direction. Mean absolute color error per channel on all valid overlapping samples fell from 13.63 to 9.26 counts forward and from 13.60 to 9.04 backward. Predicted displacement among depth-consistent samples was typically around one pixel in the 1536×1536 preview. This is evidence for the camera component of motion at a consecutive-frame interval. The next diagnostic generates the camera component in D3D11 and exports the second frame’s vector samples for comparison. Independently moving geometry and applied jitter remain separate validation steps.
+
 ## FFXI capture and acceptance gates
 
 1. Confirm the original launcher and wrapper run on an unmodified game setup. Record OS, GPU, driver, launcher, dgVoodoo/ReShade versions, AA, window dimensions, aspect, viewport, background dimensions, UI size, and whether ReShade effects are already active.

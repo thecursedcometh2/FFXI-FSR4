@@ -86,6 +86,8 @@ struct Capture {
     bool constants_requested{};
     bool raw_depth_requested{};
     unsigned burst_frame{};
+    trace_motion::Camera camera;
+    trace_motion::Camera previous_camera;
     unsigned scene_draws{};
     unsigned constant_samples{};
     unsigned constant_slots{};
@@ -222,6 +224,8 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
         capture.constants_requested = constants_requested;
         capture.raw_depth_requested = reprojection_requested;
         capture.burst_frame = follow_burst ? 2u : (start_burst ? 1u : 0u);
+        capture.previous_camera = follow_burst ? capture.camera : trace_motion::Camera{};
+        capture.camera = {};
         capture.scene_draws = capture.constant_samples = capture.constant_slots = 0;
         capture.shader_samples.fill({});
         if (constants_requested) reshade::log::message(Level::info, "FFXI constants begin");
@@ -348,6 +352,14 @@ void capture_images(api::command_list* command)
         capture.depth_saved = trace_image::save(native, capture.scene_depth.Get(), capture.image_stamp,
             capture.raw_depth_requested ? L"device-depth" : L"depth",
             capture.raw_depth_requested ? trace_image::Mode::depth_bits : trace_image::Mode::depth_preview);
+        if (capture.burst_frame == 2) {
+            const auto* error = trace_motion::save(native, capture.scene_depth.Get(), capture.camera,
+                                                   capture.previous_camera, capture.image_stamp);
+            char message[180];
+            std::snprintf(message, sizeof(message), "FFXI GPU camera motion [status=%s]",
+                          error ? error : "saved as matching -camera-motion.bin");
+            reshade::log::message(error ? Level::warning : Level::info, message);
+        }
         capture.scene_depth.Reset();
         capture.output_pending = capture.source_saved && !capture.raw_depth_requested;
     }
@@ -363,12 +375,14 @@ void capture_constants(api::command_list* command)
         if (capture.constant_slots || capture.scene_draws % 4 != 0 || capture.constant_samples >= 8) return;
         auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
         ++capture.constant_samples;
-        capture.constant_slots = trace_constants::log_vertex(native, capture.vertex_shader, capture.scene_draws, true);
+        capture.constant_slots = trace_constants::log_vertex(native, capture.vertex_shader, capture.scene_draws, &capture.camera);
         if (capture.constant_slots) {
             D3D11_VIEWPORT viewport{};
             UINT count = 1;
             native->RSGetViewports(&count, &viewport);
             if (count) {
+                if (viewport.MinDepth == 0.f && viewport.MaxDepth == 1.f)
+                    capture.camera.viewport = {viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height};
                 char message[160];
                 std::snprintf(message, sizeof(message), "FFXI camera viewport [%.3f %.3f %.3f %.3f %.7f %.7f]",
                               double(viewport.TopLeftX), double(viewport.TopLeftY), double(viewport.Width),

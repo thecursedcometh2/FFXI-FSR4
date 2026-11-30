@@ -1,5 +1,7 @@
 #pragma once
 
+#include "trace_motion.hpp"
+
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
@@ -10,9 +12,10 @@
 
 namespace trace_constants {
 
-inline unsigned log_vertex(ID3D11DeviceContext* context, uint64_t shader, unsigned draw, bool camera_only = false)
+inline unsigned log_vertex(ID3D11DeviceContext* context, uint64_t shader, unsigned draw, trace_motion::Camera* camera = nullptr)
 {
     using Microsoft::WRL::ComPtr;
+    const bool camera_only = camera != nullptr;
     constexpr UINT slots = 4;
     constexpr UINT primary_rows = 128;
     constexpr UINT other_rows = 32;
@@ -65,6 +68,8 @@ inline unsigned log_vertex(ID3D11DeviceContext* context, uint64_t shader, unsign
             const auto& projection_w = values[15];
             if ((translation[0] == 0.f && translation[1] == 0.f && translation[2] == 0.f) ||
                 projection_w != std::array<float, 4>{0.f, 0.f, -1.f, 0.f}) continue;
+            std::copy_n(values.begin(), 3, camera->view.begin());
+            camera->projection = {values[12][0], values[13][1], values[14][2], values[14][3]};
         }
         ++read_slots;
 
