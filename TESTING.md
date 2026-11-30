@@ -57,6 +57,12 @@ Both captures completed with 13 draw samples, 52 readable buffer slots and zero 
 
 The logged matrices identify the world view and perspective projection for this configuration. The next check is reconstructing and reprojecting pixels from actual device depth across moving frames, including how to handle separately moving objects and depth-writing labels. Applied jitter and in-game motion vectors remain unverified.
 
+### Vertex shader projection inputs
+
+The F10 assembly capture returned 15 draw samples, 60 readable buffer slots, eight complete vertex shader listings, and zero omissions. Seven sampled variants compute clip position by dotting the view-space vertex with slot 0 rows 35, 36, 37 and 38 for X, Y, Z and W, respectively. The common world shader explicitly applies object rows 15–18 and view rows 23–26 first. The eighth variant obtains clip X and Y from incoming screen coordinates and slot 0 row 2, and bypasses rows 35–38 for clip position. Shader handles are local to the capture. Slot 0 usage is DYNAMIC on all sampled draws.
+
+For an offset of `(dx, dy)` in render pixels (positive X right, positive Y down), add `(2*dx/width) * row38` to row 35 and `(-2*dy/height) * row38` to row 36. This offsets clip X and Y by the corresponding fraction of clip W, leaving Z and W unchanged in the observed world shaders. A jitter test must account for draws that use screen coordinates and verify the applied sample displacement separately. No shader or projection was changed in this capture.
+
 ### F12 camera reprojection
 
 Both captures saved the matching raw-depth and scene pair with 12 sampled draws, 48 readable buffer slots, and zero trace omissions each. For both frames, matching world draws 8 and 24 agreed on the view and projection. The projection stayed constant across the camera turn.

@@ -31,32 +31,35 @@ inline void remember(reshade::api::device* device, reshade::api::pipeline_layout
     }
 }
 
-inline void log_disassembly(ID3D11DeviceContext* context, uint64_t shader) noexcept
+inline Microsoft::WRL::ComPtr<ID3DBlob> disassemble(ID3D11DeviceContext* context, uint64_t shader)
 {
     using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11VertexShader> current;
+    context->VSGetShader(&current, nullptr, nullptr);
+    if (!current || reinterpret_cast<uintptr_t>(current.Get()) != shader) return {};
+
+    UINT size = 0;
+    const auto query = current->GetPrivateData(bytecode_key, &size, nullptr);
+    if ((FAILED(query) && query != DXGI_ERROR_MORE_DATA) || !size || size > max_bytecode) return {};
+
+    std::vector<unsigned char> code(size);
+    if (FAILED(current->GetPrivateData(bytecode_key, &size, code.data()))) return {};
+    ComPtr<ID3DBlob> disassembly;
+    if (FAILED(D3DDisassemble(code.data(), size,
+                              D3D_DISASM_DISABLE_DEBUG_INFO | D3D_DISASM_ENABLE_INSTRUCTION_NUMBERING,
+                              nullptr, &disassembly))) return {};
+    return disassembly;
+}
+
+inline void log_disassembly(ID3D11DeviceContext* context, uint64_t shader) noexcept
+{
     using reshade::log::level;
     try {
-        ComPtr<ID3D11VertexShader> current;
-        context->VSGetShader(&current, nullptr, nullptr);
-        if (reinterpret_cast<uintptr_t>(current.Get()) != shader) return;
-
-        UINT size = 0;
-        const auto query = current->GetPrivateData(bytecode_key, &size, nullptr);
-        if ((FAILED(query) && query != DXGI_ERROR_MORE_DATA) || !size || size > max_bytecode) {
-            reshade::log::message(level::warning, "FFXI vertex shader bytecode unavailable");
+        const auto disassembly = disassemble(context, shader);
+        if (!disassembly) {
+            reshade::log::message(level::warning, "FFXI vertex shader disassembly unavailable");
             return;
         }
-
-        std::vector<unsigned char> code(size);
-        if (FAILED(current->GetPrivateData(bytecode_key, &size, code.data()))) return;
-        ComPtr<ID3DBlob> disassembly;
-        if (FAILED(D3DDisassemble(code.data(), size,
-                                  D3D_DISASM_DISABLE_DEBUG_INFO | D3D_DISASM_ENABLE_INSTRUCTION_NUMBERING,
-                                  nullptr, &disassembly))) {
-            reshade::log::message(level::warning, "FFXI vertex shader disassembly failed");
-            return;
-        }
-
         char line[540];
         std::snprintf(line, sizeof(line), "FFXI VS assembly begin [shader=%llx]", static_cast<unsigned long long>(shader));
         reshade::log::message(level::info, line);

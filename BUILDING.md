@@ -190,6 +190,12 @@ Close the menu and start turning the camera while keeping your character in plac
 
 The second frame's vector file starts with the signature `FXM1`, followed by four little-endian unsigned 32-bit values for native width, native height, sample-grid width, and sample-grid height. Each sample contains two little-endian floats for current-to-previous motion in native render pixels. The diagnostic runs once on a private D3D11 compute path. Readback can slow the captured frames, so their timing does not measure gameplay performance.
 
+### Measure an applied projection offset with backtick and F3
+
+Stand still with the menu closed and the camera settled. Hold the **backtick/tilde key** below Esc and tap **F3** once. The add-on saves an unmodified frame followed by a frame with a diagnostic offset of 0.75 native render pixel right and 0.75 up on eligible world draws. It uses a temporary copy of the original vertex constants for each modified draw and restores the original binding immediately. The readback can briefly pause the game.
+
+Upload both matching pairs of `-scene.bmp` and `-device-depth.bmp` from `%TEMP%` and `ReShade.log`. The log contains two `FFXI jitter test` records with the numbers of mirrored updates, eligible draws and applied offsets. Upload the log even if the applied count is zero or a file is missing.
+
 ### 3. Uninstall
 
 Close FFXI and its launcher. Remove **`ffxi-pass-trace.addon32`** from the add-on folder, or restore your previous copy if you updated one. Launch the game normally. To remove the standalone tools too, delete the dedicated extracted folder or the source build's `out\stage` folder once you've saved any captures or settings you want to keep.

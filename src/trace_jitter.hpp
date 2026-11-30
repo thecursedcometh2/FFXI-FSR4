@@ -1,0 +1,192 @@
+#pragma once
+
+#include "trace_shader.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstring>
+
+namespace trace_jitter {
+
+inline constexpr float offset_x = 0.75f;
+inline constexpr float offset_y = -0.75f;
+
+class Probe {
+public:
+    void begin(reshade::api::device* device)
+    {
+        reset();
+        device_ = device;
+        thread_ = GetCurrentThreadId();
+    }
+
+    void reset()
+    {
+        device_ = nullptr;
+        for (auto& entry : mirrors_) {
+            entry.source.Reset();
+            entry.mapped = nullptr;
+            entry.valid = false;
+        }
+        shaders_.fill({});
+        replacement_.Reset();
+        replacement_size_ = 0;
+        mirrored = eligible = applied = 0;
+    }
+
+    void map(reshade::api::device* device, reshade::api::resource resource, uint64_t offset,
+             reshade::api::map_access access, void** data)
+    {
+        if (!accepts(device) || !resource.handle) return;
+        auto* source = reinterpret_cast<ID3D11Buffer*>(static_cast<uintptr_t>(resource.handle));
+        for (auto& entry : mirrors_) {
+            if (entry.source.Get() == source) {
+                entry.valid = false;
+                entry.mapped = offset == 0 && access == reshade::api::map_access::write_discard && data
+                             ? *data : nullptr;
+                return;
+            }
+        }
+        if (offset != 0 || access != reshade::api::map_access::write_discard || !data || !*data) return;
+        D3D11_BUFFER_DESC desc{};
+        source->GetDesc(&desc);
+        if (desc.Usage != D3D11_USAGE_DYNAMIC || !(desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) ||
+            desc.ByteWidth < 188 * 16 || desc.ByteWidth > capacity) return;
+        for (auto& entry : mirrors_) {
+            if (entry.source) continue;
+            entry.source = source;
+            entry.size = desc.ByteWidth;
+            entry.mapped = *data;
+            return;
+        }
+    }
+
+    void unmap(reshade::api::device* device, reshade::api::resource resource)
+    {
+        if (!accepts(device)) return;
+        for (auto& entry : mirrors_) {
+            if (!entry.mapped || reinterpret_cast<uintptr_t>(entry.source.Get()) != resource.handle) continue;
+            std::memcpy(entry.bytes.data(), entry.mapped, entry.size);
+            entry.mapped = nullptr;
+            entry.valid = true;
+            ++mirrored;
+            return;
+        }
+    }
+
+    template<class Draw>
+    bool draw(ID3D11DeviceContext* context, uint64_t shader, uint32_t width, uint32_t height, Draw&& issue)
+    {
+        if (!device_ || GetCurrentThreadId() != thread_ || !shader || !width || !height ||
+            !perspective_shader(context, shader)) return false;
+        ++eligible;
+
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context1;
+        if (FAILED(context->QueryInterface(IID_PPV_ARGS(&context1)))) return false;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> original;
+        UINT first = 0, count = 0;
+        context1->VSGetConstantBuffers1(0, 1, &original, &first, &count);
+        if (!original || first != 0) return false;
+
+        for (const auto& entry : mirrors_) {
+            if (!entry.valid || entry.source.Get() != original.Get() || count < entry.size / 16) continue;
+            std::array<std::array<float, 4>, 4> projection{};
+            std::memcpy(projection.data(), entry.bytes.data() + 35 * 16, sizeof(projection));
+            if (!(projection[0][0] > 0.f && projection[1][1] > 0.f && projection[2][3] < 0.f) ||
+                projection[3] != std::array<float, 4>{0.f, 0.f, -1.f, 0.f}) return false;
+
+            D3D11_VIEWPORT viewport{};
+            UINT viewport_count = 1;
+            context->RSGetViewports(&viewport_count, &viewport);
+            if (viewport_count != 1 || viewport.Width != float(width) || viewport.Height != float(height))
+                return false;
+
+            if (!replacement_ || replacement_size_ != entry.size) {
+                Microsoft::WRL::ComPtr<ID3D11Device> device;
+                context->GetDevice(&device);
+                D3D11_BUFFER_DESC desc{};
+                desc.ByteWidth = entry.size;
+                desc.Usage = D3D11_USAGE_DYNAMIC;
+                desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+                if (FAILED(device->CreateBuffer(&desc, nullptr, replacement_.ReleaseAndGetAddressOf()))) return false;
+                replacement_size_ = entry.size;
+            }
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(context->Map(replacement_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+            auto* bytes = static_cast<unsigned char*>(mapped.pData);
+            for (size_t c = 0; c < 4; ++c) {
+                projection[0][c] += 2.f * offset_x / viewport.Width * projection[3][c];
+                projection[1][c] -= 2.f * offset_y / viewport.Height * projection[3][c];
+            }
+            std::memcpy(bytes, entry.bytes.data(), entry.size);
+            std::memcpy(bytes + 35 * 16, projection.data(), sizeof(projection));
+            context->Unmap(replacement_.Get(), 0);
+
+            auto* bound = replacement_.Get();
+            context->VSSetConstantBuffers(0, 1, &bound);
+            issue(context);
+            bound = original.Get();
+            context1->VSSetConstantBuffers1(0, 1, &bound, &first, &count);
+            ++applied;
+            return true;
+        }
+        return false;
+    }
+
+    unsigned mirrored{}, eligible{}, applied{};
+
+private:
+    static constexpr size_t capacity = 4096;
+    struct Mirror {
+        Microsoft::WRL::ComPtr<ID3D11Buffer> source;
+        void* mapped{};
+        std::array<unsigned char, capacity> bytes{};
+        UINT size{};
+        bool valid{};
+    };
+    struct Shader {
+        uint64_t id{};
+        bool perspective{};
+    };
+
+    bool accepts(reshade::api::device* device) const
+    {
+        return device_ == device && thread_ == GetCurrentThreadId();
+    }
+
+    bool perspective_shader(ID3D11DeviceContext* context, uint64_t id)
+    {
+        for (auto& shader : shaders_) {
+            if (shader.id == id) return shader.perspective;
+            if (shader.id) continue;
+            shader.id = id;
+            try {
+                const auto code = trace_shader::disassemble(context, id);
+                if (!code) return false;
+                std::string_view text(static_cast<const char*>(code->GetBufferPointer()), code->GetBufferSize());
+                const auto uses = [text](std::string_view output, std::string_view row) {
+                    const auto offset = text.find(output);
+                    return offset != std::string_view::npos &&
+                           text.substr(offset, text.find('\n', offset) - offset).find(row) != std::string_view::npos;
+                };
+                shader.perspective = uses("dp4 o0.x,", "cb0[35]") && uses("dp4 o0.y,", "cb0[36]") &&
+                                     uses("dp4 o0.z,", "cb0[37]") && uses("dp4 o0.w,", "cb0[38]");
+            } catch (...) {
+                return false;
+            }
+            return shader.perspective;
+        }
+        return false;
+    }
+
+    reshade::api::device* device_{};
+    DWORD thread_{};
+    std::array<Mirror, 16> mirrors_{};
+    std::array<Shader, 24> shaders_{};
+    Microsoft::WRL::ComPtr<ID3D11Buffer> replacement_;
+    UINT replacement_size_{};
+};
+
+} // namespace trace_jitter

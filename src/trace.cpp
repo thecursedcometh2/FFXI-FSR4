@@ -3,6 +3,7 @@
 #include "trace_image.hpp"
 #include "trace_constants.hpp"
 #include "trace_shader.hpp"
+#include "trace_jitter.hpp"
 
 #include <array>
 #include <atomic>
@@ -88,6 +89,8 @@ struct Capture {
     bool shader_assembly_requested{};
     bool raw_depth_requested{};
     unsigned burst_frame{};
+    bool jitter_pair{};
+    trace_jitter::Probe jitter;
     trace_motion::Camera camera;
     trace_motion::Camera previous_camera;
     unsigned scene_draws{};
@@ -104,6 +107,7 @@ bool f9_down{};
 bool f10_down{};
 bool reprojection_key_down{};
 bool burst_keys_down{};
+bool jitter_keys_down{};
 
 struct Lock {
     void lock() { AcquireSRWLockExclusive(&capture_lock); }
@@ -177,6 +181,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     if (queue->get_device()->get_api() != api::device_api::d3d11) return;
     std::scoped_lock guard(lock);
     const bool follow_burst = capture.swapchain == swapchain && capture.burst_frame == 1;
+    const bool follow_jitter = follow_burst && capture.jitter_pair;
     if (capture.swapchain == swapchain) {
         active_context.store(0, std::memory_order_relaxed);
         capture.swapchain = nullptr;
@@ -208,6 +213,16 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
                           capture.constant_samples, capture.constant_slots, capture.scene_draws);
             reshade::log::message(capture.constant_slots ? Level::info : Level::warning, message);
         }
+        if (capture.jitter_pair) {
+            char message[210];
+            std::snprintf(message, sizeof(message),
+                          "FFXI jitter test [frame=%u dx=%.3f dy=%.3f mirrored=%u eligible=%u applied=%u]",
+                          capture.burst_frame, capture.burst_frame == 2 ? double(trace_jitter::offset_x) : 0.0,
+                          capture.burst_frame == 2 ? double(trace_jitter::offset_y) : 0.0,
+                          capture.jitter.mirrored, capture.jitter.eligible, capture.jitter.applied);
+            reshade::log::message(Level::info, message);
+            capture.jitter.reset();
+        }
         if (!capture.burst_frame) finish_capture();
     }
     if (GetForegroundWindow() != swapchain->get_hwnd()) return;
@@ -217,7 +232,10 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     const bool reprojection_pressed = reprojection_down && !reprojection_key_down;
     const bool burst_down = (GetAsyncKeyState(VK_OEM_3) & 0x8000) != 0 &&
                             (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
-    const bool start_burst = burst_down && !burst_keys_down;
+    const bool jitter_down = (GetAsyncKeyState(VK_OEM_3) & 0x8000) != 0 &&
+                              (GetAsyncKeyState(VK_F3) & 0x8000) != 0;
+    const bool start_jitter = jitter_down && !jitter_keys_down;
+    const bool start_burst = (burst_down && !burst_keys_down) || start_jitter;
     const bool reprojection_requested = reprojection_pressed || start_burst || follow_burst;
     const bool image_requested = (image_down && !f9_down) || reprojection_requested;
     const bool constants_down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
@@ -227,6 +245,8 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
         capture.shader_assembly_requested = constants_down && !f10_down && !reprojection_requested;
         capture.raw_depth_requested = reprojection_requested;
         capture.burst_frame = follow_burst ? 2u : (start_burst ? 1u : 0u);
+        capture.jitter_pair = follow_jitter || (!follow_burst && start_jitter);
+        if (follow_jitter) capture.jitter.begin(queue->get_device());
         capture.previous_camera = follow_burst ? capture.camera : trace_motion::Camera{};
         capture.camera = {};
         capture.scene_draws = capture.constant_samples = capture.constant_slots = 0;
@@ -247,6 +267,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     f10_down = constants_down;
     reprojection_key_down = reprojection_down;
     burst_keys_down = burst_down;
+    jitter_keys_down = jitter_down;
 }
 
 void destroy_swapchain(api::swapchain* swapchain, bool)
@@ -256,6 +277,7 @@ void destroy_swapchain(api::swapchain* swapchain, bool)
     active_context.store(0, std::memory_order_relaxed);
     capture.swapchain = nullptr;
     capture.scene_depth.Reset();
+    capture.jitter.reset();
     reshade::log::message(Level::warning, "FFXI trace cancelled because the swap chain was destroyed or resized");
 }
 
@@ -355,7 +377,7 @@ void capture_images(api::command_list* command)
         capture.depth_saved = trace_image::save(native, capture.scene_depth.Get(), capture.image_stamp,
             capture.raw_depth_requested ? L"device-depth" : L"depth",
             capture.raw_depth_requested ? trace_image::Mode::depth_bits : trace_image::Mode::depth_preview);
-        if (capture.burst_frame == 2) {
+        if (capture.burst_frame == 2 && !capture.jitter_pair) {
             const auto* error = trace_motion::save(native, capture.scene_depth.Get(), capture.camera,
                                                    capture.previous_camera, capture.image_stamp);
             char message[180];
@@ -440,16 +462,50 @@ void draw_marker(api::command_list* command)
     append(entry);
 }
 
-bool draw(api::command_list* command, uint32_t, uint32_t, uint32_t, uint32_t)
+template<class Draw>
+bool draw_jittered(api::command_list* command, Draw&& issue)
 {
-    draw_marker(command);
-    return false;
+    if (!recording(command)) return false;
+    std::scoped_lock guard(lock);
+    if (!recording(command) || !capture.jitter_pair || capture.burst_frame != 2 ||
+        !capture.scene_target.id || capture.current_target.id != capture.scene_target.id) return false;
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
+    return capture.jitter.draw(native, capture.vertex_shader, capture.scene_target.width,
+                               capture.scene_target.height, issue);
 }
 
-bool draw_indexed(api::command_list* command, uint32_t, uint32_t, uint32_t, int32_t, uint32_t)
+bool draw(api::command_list* command, uint32_t count, uint32_t instances, uint32_t first, uint32_t first_instance)
 {
     draw_marker(command);
-    return false;
+    return draw_jittered(command, [&](ID3D11DeviceContext* context) {
+        if (instances == 1 && first_instance == 0) context->Draw(count, first);
+        else context->DrawInstanced(count, instances, first, first_instance);
+    });
+}
+
+bool draw_indexed(api::command_list* command, uint32_t count, uint32_t instances, uint32_t first,
+                  int32_t base, uint32_t first_instance)
+{
+    draw_marker(command);
+    return draw_jittered(command, [&](ID3D11DeviceContext* context) {
+        if (instances == 1 && first_instance == 0) context->DrawIndexed(count, first, base);
+        else context->DrawIndexedInstanced(count, instances, first, base, first_instance);
+    });
+}
+
+void map_buffer(api::device* device, api::resource resource, uint64_t offset, uint64_t,
+                api::map_access access, void** data)
+{
+    if (!active_context.load(std::memory_order_relaxed)) return;
+    std::scoped_lock guard(lock);
+    capture.jitter.map(device, resource, offset, access, data);
+}
+
+void unmap_buffer(api::device* device, api::resource resource)
+{
+    if (!active_context.load(std::memory_order_relaxed)) return;
+    std::scoped_lock guard(lock);
+    capture.jitter.unmap(device, resource);
 }
 
 bool depth_clear(api::command_list* command, api::resource_view depth, const float* value, const uint8_t*,
@@ -502,6 +558,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         reshade::register_event<Event::init_pipeline>(trace_shader::remember);
         reshade::register_event<Event::bind_pipeline>(pipeline);
         reshade::register_event<Event::push_descriptors>(descriptors);
+        reshade::register_event<Event::map_buffer_region>(map_buffer);
+        reshade::register_event<Event::unmap_buffer_region>(unmap_buffer);
         reshade::register_event<Event::draw>(draw);
         reshade::register_event<Event::draw_indexed>(draw_indexed);
         reshade::register_event<Event::clear_depth_stencil_view>(depth_clear);
