@@ -3,6 +3,8 @@
 #include "runtime_client.hpp"
 #include "trace_motion.hpp"
 
+#include <cstdio>
+
 namespace ffxi::runtime {
 
 inline constexpr char guide_shader[] = R"hlsl(
@@ -20,6 +22,7 @@ cbuffer GuideConstants : register(b0)
     float4 previous_viewport;
     uint2 extent;
     float2 jitter;
+    uint hardware_srgb;
 };
 float3 to_linear(float3 c)
 {
@@ -30,7 +33,7 @@ void prepare(uint3 tid : SV_DispatchThreadID)
 {
     if (any(tid.xy >= extent)) return;
     float4 c = scene.Load(int3(tid.xy, 0));
-    color_out[tid.xy] = float4(to_linear(c.rgb), c.a);
+    color_out[tid.xy] = float4(hardware_srgb ? c.rgb : to_linear(c.rgb), c.a);
     float d = device_depth.Load(int3(tid.xy, 0));
     depth_out[tid.xy] = d;
     float2 v = 0;
@@ -76,11 +79,14 @@ public:
         encode_ = compile(device, "encode");
 
         constexpr std::array formats{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
-                                     DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+                                     DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8G8B8A8_TYPELESS};
+        D3D11_UNORDERED_ACCESS_VIEW_DESC output_uav{};
+        output_uav.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        output_uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
         for (size_t i = 0; i < local_.size(); ++i) {
             local_[i] = texture(device, formats[i], D3D11_BIND_UNORDERED_ACCESS |
                                  (i == output ? D3D11_BIND_SHADER_RESOURCE : 0));
-            require(device->CreateUnorderedAccessView(local_[i].Get(), nullptr, &uavs_[i]),
+            require(device->CreateUnorderedAccessView(local_[i].Get(), i == output ? &output_uav : nullptr, &uavs_[i]),
                     "Could not create guide UAV");
         }
         depth_ = texture(device, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
@@ -91,8 +97,15 @@ public:
         require(device->CreateShaderResourceView(depth_.Get(), &depth_desc, &depth_view_), "Could not create depth SRV");
         require(device->CreateShaderResourceView(session.texture(output), nullptr, &linear_view_),
                 "Could not read shared FSR output");
-        require(device->CreateShaderResourceView(local_[output].Get(), nullptr, &display_view_),
-                "Could not create output scene SRV");
+        D3D11_SHADER_RESOURCE_VIEW_DESC display_desc{};
+        display_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        display_desc.Texture2D.MipLevels = 1;
+        display_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        require(device->CreateShaderResourceView(local_[output].Get(), &display_desc, &display_view_),
+                "Could not create UNORM output scene SRV");
+        display_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        require(device->CreateShaderResourceView(local_[output].Get(), &display_desc, &srgb_display_view_),
+                "Could not create sRGB output scene SRV");
 
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(Parameters);
@@ -107,20 +120,35 @@ public:
     {
         D3D11_SHADER_RESOURCE_VIEW_DESC scene_desc{};
         scene->GetDesc(&scene_desc);
+        const bool srgb = scene_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        if ((!srgb && scene_desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) ||
+            scene_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
+            scene_desc.Texture2D.MostDetailedMip != 0) {
+            char error[160];
+            std::snprintf(error, sizeof(error), "Unsupported scene color view (DXGI format=%u dimension=%u mip=%u)",
+                          static_cast<unsigned>(scene_desc.Format), static_cast<unsigned>(scene_desc.ViewDimension),
+                          scene_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D ? scene_desc.Texture2D.MostDetailedMip : 0u);
+            throw std::runtime_error(error);
+        }
         ComPtr<ID3D11Texture2D> source_depth;
-        if (!depth || FAILED(depth->QueryInterface(IID_PPV_ARGS(&source_depth))) ||
-            scene_desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
-            scene_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || scene_desc.Texture2D.MostDetailedMip != 0)
-            throw std::runtime_error("Unsupported scene color or depth binding");
+        if (!depth) throw std::runtime_error("Scene depth binding was not captured");
+        if (FAILED(depth->QueryInterface(IID_PPV_ARGS(&source_depth))))
+            throw std::runtime_error("Scene depth resource is not a D3D11 texture");
         D3D11_TEXTURE2D_DESC desc{};
         source_depth->GetDesc(&desc);
         if (desc.Width != extent_.width || desc.Height != extent_.height ||
-            desc.Format != DXGI_FORMAT_R24G8_TYPELESS || desc.SampleDesc.Count != 1 ||
-            desc.MipLevels != 1 || desc.ArraySize != 1)
-            throw std::runtime_error("Scene depth no longer matches the runtime");
+            (desc.Format != DXGI_FORMAT_R24G8_TYPELESS && desc.Format != DXGI_FORMAT_D24_UNORM_S8_UINT) ||
+            desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1) {
+            char error[160];
+            std::snprintf(error, sizeof(error),
+                          "Unsupported scene depth texture (%ux%u DXGI format=%u samples=%u mips=%u slices=%u)",
+                          desc.Width, desc.Height, static_cast<unsigned>(desc.Format), desc.SampleDesc.Count,
+                          desc.MipLevels, desc.ArraySize);
+            throw std::runtime_error(error);
+        }
 
         Parameters params{camera.projection, camera.viewport, {}, previous.projection,
-                          previous.viewport, extent_, jitter};
+                          previous.viewport, extent_, jitter, srgb ? 1u : 0u};
         if (!trace_motion::relative_view(camera, previous, params.previous_from_current))
             throw std::runtime_error("Invalid relative camera transform");
 
@@ -139,6 +167,7 @@ public:
         for (size_t i = color; i <= motion; ++i)
             commands_->CopyResource(session.texture(static_cast<Texture>(i)), local_[i].Get());
         execute(immediate);
+        encoded_view_ = srgb ? srgb_display_view_.Get() : display_view_.Get();
     }
 
     ID3D11ShaderResourceView* encode(ID3D11DeviceContext* immediate)
@@ -150,21 +179,24 @@ public:
         commands_->CSSetUnorderedAccessViews(3, 1, &output_view, nullptr);
         dispatch();
         execute(immediate);
-        return display_view_.Get();
+        return encoded_view_;
     }
 
 private:
     template<class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     using Float4 = trace_motion::Float4;
 
-    struct Parameters {
+    struct alignas(16) Parameters {
         Float4 projection, viewport;
         std::array<Float4, 3> previous_from_current;
         Float4 previous_projection, previous_viewport;
         Extent extent;
         Vec2 jitter;
+        uint32_t hardware_srgb;
+        uint32_t padding[3]{};
     };
-    static_assert(sizeof(Parameters) == 128);
+    static_assert(offsetof(Parameters, hardware_srgb) == 128);
+    static_assert(sizeof(Parameters) == 144);
 
     static void require(HRESULT result, const char* message)
     {
@@ -212,7 +244,8 @@ private:
     std::array<ComPtr<ID3D11Texture2D>, texture_count> local_;
     std::array<ComPtr<ID3D11UnorderedAccessView>, texture_count> uavs_;
     ComPtr<ID3D11Texture2D> depth_;
-    ComPtr<ID3D11ShaderResourceView> depth_view_, linear_view_, display_view_;
+    ComPtr<ID3D11ShaderResourceView> depth_view_, linear_view_, display_view_, srgb_display_view_;
+    ID3D11ShaderResourceView* encoded_view_{};
     ComPtr<ID3D11Buffer> constants_;
 };
 
