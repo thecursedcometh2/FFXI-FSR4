@@ -15,6 +15,7 @@ Texture2DArray<float4> scene : register(t0);
 Texture2D<float4> scene : register(t0);
 #endif
 Texture2D<float> device_depth : register(t1);
+SamplerState scene_sampler : register(s0);
 RWTexture2D<float4> color_out : register(u0);
 RWTexture2D<float> depth_out : register(u1);
 RWTexture2D<float2> motion_out : register(u2);
@@ -28,6 +29,7 @@ cbuffer GuideConstants : register(b0)
     uint2 extent;
     float2 jitter;
     uint hardware_srgb;
+    uint2 scene_extent;
 };
 float3 to_linear(float3 c)
 {
@@ -37,19 +39,23 @@ float3 to_linear(float3 c)
 void prepare(uint3 tid : SV_DispatchThreadID)
 {
     if (any(tid.xy >= extent)) return;
+    float2 uv = (float2(tid.xy) + 0.5) / float2(extent);
 #ifdef SCENE_ARRAY
-    float4 c = scene.Load(int4(tid.xy, 0, 0));
+    float4 c = scene.SampleLevel(scene_sampler, float3(uv, 0), 0);
 #else
-    float4 c = scene.Load(int3(tid.xy, 0));
+    float4 c = scene.SampleLevel(scene_sampler, uv, 0);
 #endif
     color_out[tid.xy] = float4(hardware_srgb ? c.rgb : to_linear(c.rgb), c.a);
-    float d = device_depth.Load(int3(tid.xy, 0));
+    int2 sample_pixel = min(int2(uv * float2(scene_extent)), int2(scene_extent) - 1);
+    float d = device_depth.Load(int3(sample_pixel, 0));
     depth_out[tid.xy] = d;
     float2 v = 0;
     float denominator = d + projection.z;
     if (d < 1.0 && denominator < 0.0)
     {
-        float2 center = float2(tid.xy) + 0.5 - jitter;
+        // Depth belongs to the selected source texel. Reproject that ray,
+        // then convert its displacement to Native AA pixels.
+        float2 center = float2(sample_pixel) + 0.5 - jitter;
         float2 ndc = (center - viewport.xy) / viewport.zw * float2(2, -2) + float2(-1, 1);
         float z = -projection.w / denominator;
         float4 position = float4(ndc * (-z) / projection.xy, z, 1.0);
@@ -60,7 +66,7 @@ void prepare(uint3 tid : SV_DispatchThreadID)
         {
             float2 old_ndc = previous_projection.xy * old_view.xy / (-old_view.z);
             float2 old = previous_viewport.xy + (old_ndc * float2(0.5, -0.5) + 0.5) * previous_viewport.zw;
-            v = clamp(old - center, -65504.0, 65504.0);
+            v = clamp((old - center) * float2(extent) / float2(scene_extent), -65504.0, 65504.0);
         }
     }
     motion_out[tid.xy] = v;
@@ -81,11 +87,18 @@ void encode(uint3 tid : SV_DispatchThreadID)
 
 class Guides {
 public:
-    Guides(ID3D11Device* device, const Session& session, Extent size) : extent_(size)
+    Guides(ID3D11Device* device, const Session& session, Extent scene_size, Extent size)
+        : scene_extent_(scene_size), extent_(size)
     {
         require(device->CreateDeferredContext(0, &commands_), "Could not create private D3D11 guide context");
         prepare_ = compile(device, "prepare");
         encode_ = compile(device, "encode");
+        D3D11_SAMPLER_DESC sampler{};
+        sampler.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sampler.MaxAnisotropy = 1;
+        require(device->CreateSamplerState(&sampler, &scene_sampler_), "Could not create the scene resampling sampler");
 
         constexpr std::array formats{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
                                      DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8G8B8A8_TYPELESS};
@@ -98,12 +111,12 @@ public:
                 ++direct_inputs_;
                 continue;
             }
-            local_[i] = texture(device, formats[i], D3D11_BIND_UNORDERED_ACCESS |
+            local_[i] = texture(device, extent_, formats[i], D3D11_BIND_UNORDERED_ACCESS |
                                  (i == output ? D3D11_BIND_SHADER_RESOURCE : 0));
             require(device->CreateUnorderedAccessView(local_[i].Get(), i == output ? &output_uav : nullptr, &uavs_[i]),
                     "Could not create guide UAV");
         }
-        depth_ = texture(device, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
+        depth_ = texture(device, scene_extent_, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
         D3D11_SHADER_RESOURCE_VIEW_DESC depth_desc{};
         depth_desc.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
         depth_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
@@ -148,7 +161,7 @@ public:
             throw std::runtime_error("Scene depth resource is not a D3D11 texture");
         D3D11_TEXTURE2D_DESC desc{};
         source_depth->GetDesc(&desc);
-        if (desc.Width != extent_.width || desc.Height != extent_.height ||
+        if (desc.Width != scene_extent_.width || desc.Height != scene_extent_.height ||
             (desc.Format != DXGI_FORMAT_R24G8_TYPELESS && desc.Format != DXGI_FORMAT_D24_UNORM_S8_UINT) ||
             desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1) {
             char error[160];
@@ -168,7 +181,7 @@ public:
         }
 
         Parameters params{camera.projection, camera.viewport, {}, previous.projection,
-                          previous.viewport, extent_, jitter, srgb ? 1u : 0u};
+                          previous.viewport, extent_, jitter, srgb ? 1u : 0u, scene_extent_};
         if (!trace_motion::relative_view(camera, previous, params.previous_from_current))
             throw std::runtime_error("Invalid relative camera transform");
 
@@ -177,9 +190,11 @@ public:
         auto* bound_cb = constants_.Get();
         const std::array<ID3D11ShaderResourceView*, 2> inputs{scene, depth_view_.Get()};
         const std::array outputs{uavs_[0].Get(), uavs_[1].Get(), uavs_[2].Get()};
+        auto* sampler = scene_sampler_.Get();
         commands_->CSSetShader(array ? prepare_array_.Get() : prepare_.Get(), nullptr, 0);
         commands_->CSSetConstantBuffers(0, 1, &bound_cb);
         commands_->CSSetShaderResources(0, 2, inputs.data());
+        commands_->CSSetSamplers(0, 1, &sampler);
         commands_->CSSetUnorderedAccessViews(0, 3, outputs.data(), nullptr);
         dispatch();
         std::array<ID3D11UnorderedAccessView*, 3> unbound{};
@@ -214,9 +229,11 @@ private:
         Extent extent;
         Vec2 jitter;
         uint32_t hardware_srgb;
-        uint32_t padding[3]{};
+        Extent scene_extent;
+        uint32_t padding{};
     };
     static_assert(offsetof(Parameters, hardware_srgb) == 128);
+    static_assert(offsetof(Parameters, scene_extent) == 132);
     static_assert(sizeof(Parameters) == 144);
 
     static void require(HRESULT result, const char* message)
@@ -256,11 +273,11 @@ private:
         return shader;
     }
 
-    ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, DXGI_FORMAT format, UINT flags) const
+    static ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, Extent size, DXGI_FORMAT format, UINT flags)
     {
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = extent_.width;
-        desc.Height = extent_.height;
+        desc.Width = size.width;
+        desc.Height = size.height;
         desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
         desc.Format = format;
         desc.BindFlags = flags;
@@ -278,9 +295,10 @@ private:
         immediate->ExecuteCommandList(commands.Get(), TRUE);
     }
 
-    Extent extent_;
+    Extent scene_extent_, extent_;
     unsigned direct_inputs_{};
     ComPtr<ID3D11DeviceContext> commands_;
+    ComPtr<ID3D11SamplerState> scene_sampler_;
     ComPtr<ID3D11ComputeShader> prepare_, prepare_array_, encode_;
     std::array<ComPtr<ID3D11Texture2D>, texture_count> local_;
     std::array<ComPtr<ID3D11UnorderedAccessView>, texture_count> uavs_;

@@ -65,6 +65,15 @@ int main()
     runtime::FrameRequest request{1, 1, 16.f, .1f, 100.f, 1.f, 0};
     CHECK(runtime::supported_extent({4096, 4096}));
     CHECK(!runtime::supported_extent({4097, 4096}));
+    constexpr Extent game_scene{3072, 3072}, native_output{2560, 1440};
+    const Vec2 aa_jitter{.25f, -.375f};
+    const auto scene_jitter = runtime::scale_pixels(aa_jitter, native_output, game_scene);
+    const auto scene_offset = projection_offset(scene_jitter, game_scene);
+    const auto aa_offset = projection_offset(aa_jitter, native_output);
+    CHECK(std::abs(scene_offset.x - aa_offset.x) < 1e-8f);
+    CHECK(std::abs(scene_offset.y - aa_offset.y) < 1e-8f);
+    const auto aa_motion = runtime::scale_pixels({12.f, -32.f}, game_scene, native_output);
+    CHECK(aa_motion.x == 10.f && aa_motion.y == -15.f);
     CHECK(runtime::valid_request(request, 0, 8));
     CHECK(!runtime::valid_request(request, 1, 8));
     request.sequence = 3;

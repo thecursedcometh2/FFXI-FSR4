@@ -57,9 +57,9 @@ public:
         if (ready() && ++missed_frames_ >= 2)
             stop("Experimental FSR disabled: the scene scaling draw was not found", true);
     }
-    Vec2 jitter() const { return session_->jitter(phase_); }
+    Vec2 jitter() const { return scale_pixels(session_->jitter(phase_), extent_, scene_extent_); }
 
-    ID3D11ShaderResourceView* process(ID3D11DeviceContext* context, HMODULE module, Extent extent,
+    ID3D11ShaderResourceView* process(ID3D11DeviceContext* context, HMODULE module, Extent scene_extent, Extent extent,
                                      ID3D11ShaderResourceView* source, ID3D11Resource* depth,
                                      const trace_motion::Camera& camera, unsigned patched, unsigned eligible)
     {
@@ -71,7 +71,8 @@ public:
             ComPtr<ID3D11Device> device;
             context->GetDevice(&device);
             if (!session_) {
-                if (!supported_extent(extent)) throw std::runtime_error("Unsupported experimental scene extent");
+                if (!supported_extent(scene_extent) || !supported_extent(extent))
+                    throw std::runtime_error("Unsupported experimental scene or output extent");
                 wchar_t module_filename[MAX_PATH]{};
                 const auto length = GetModuleFileNameW(module, module_filename, MAX_PATH);
                 if (!length || length >= MAX_PATH) throw std::runtime_error("Could not locate the ReShade add-on");
@@ -88,11 +89,12 @@ public:
                     GetPrivateProfileIntW(L"FSR", L"SharedUav", 1, ini.c_str()) != 0;
                 session_ = std::make_unique<Session>(device.Get(), folder / "ffxi-fsr-runtime.exe", extent, backend, shared_uav);
                 extent_ = extent;
+                scene_extent_ = scene_extent;
                 launch_time_ = now;
                 return nullptr;
             }
-            if (extent != extent_ || !session_->belongs_to(device.Get()))
-                throw std::runtime_error("Scene size or graphics device changed");
+            if (extent != extent_ || scene_extent != scene_extent_ || !session_->belongs_to(device.Get()))
+                throw std::runtime_error("Scene size, output size or graphics device changed");
             if (!guides_) {
                 try {
                     if (!session_->poll()) {
@@ -100,7 +102,7 @@ public:
                             throw std::runtime_error("AMD runtime startup exceeded 30 seconds");
                         return nullptr;
                     }
-                    guides_ = std::make_unique<Guides>(device.Get(), *session_, extent_);
+                    guides_ = std::make_unique<Guides>(device.Get(), *session_, scene_extent_, extent_);
                 } catch (const std::exception& error) {
                     if (!session_->use_shared_uavs()) throw;
                     char line[300];
@@ -115,6 +117,10 @@ public:
                 std::snprintf(sharing, sizeof(sharing), "Experimental FSR shared textures: direct inputs=%u/3, output=%s",
                               guides_->direct_inputs(), session_->direct_output() ? "direct" : "copy");
                 reshade::log::message(reshade::log::level::info, sharing);
+                char sizes[140];
+                std::snprintf(sizes, sizeof(sizes), "Experimental FSR sizes: game scene=%ux%u, Native AA input/output=%ux%u",
+                              scene_extent_.width, scene_extent_.height, extent_.width, extent_.height);
+                reshade::log::message(reshade::log::level::info, sizes);
                 reshade::log::message(reshade::log::level::info,
                     session_->backend() == BackendChoice::fsr4 ? "Experimental FSR 4 Native AA ready"
                                                               : "Experimental FSR 3.1 Native AA ready");
@@ -245,6 +251,7 @@ private:
     std::unique_ptr<Guides> guides_;
     std::unique_ptr<GuideProfile> profile_;
     Extent extent_{};
+    Extent scene_extent_{};
     trace_motion::Camera previous_{};
     std::chrono::steady_clock::time_point launch_time_{}, last_frame_{};
     uint32_t sequence_{}, phase_{};

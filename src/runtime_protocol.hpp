@@ -10,7 +10,7 @@
 namespace ffxi::runtime {
 
 constexpr uint32_t signature = 0x31525846u; // FXR1
-constexpr uint32_t version = 4;
+constexpr uint32_t version = 5;
 constexpr uint32_t max_extent = 4096;
 constexpr uint32_t max_jitter_phases = 64;
 constexpr uint32_t last_profile_frame = 25;
@@ -74,6 +74,12 @@ constexpr bool supported_extent(Extent extent)
 {
     return extent.width >= 16 && extent.height >= 16 &&
            extent.width <= max_extent && extent.height <= max_extent;
+}
+
+constexpr Vec2 scale_pixels(Vec2 pixels, Extent from, Extent to)
+{
+    return {pixels.x * static_cast<float>(to.width) / static_cast<float>(from.width),
+            pixels.y * static_cast<float>(to.height) / static_cast<float>(from.height)};
 }
 
 constexpr bool supported_backend(BackendChoice backend)

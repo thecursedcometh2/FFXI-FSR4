@@ -507,7 +507,7 @@ bool draw_jittered(api::command_list* command, Draw&& issue)
         if (original) original->GetResource(&resource);
         if (reinterpret_cast<uintptr_t>(resource.Get()) != capture.scene_target.id) return false;
         auto* replacement = experiment.process(native, addon_module,
-            {capture.scene_target.width, capture.scene_target.height}, original.Get(),
+            {capture.scene_target.width, capture.scene_target.height}, {target.width, target.height}, original.Get(),
             capture.scene_depth.Get(), capture.jitter.camera, capture.jitter.applied, capture.jitter.eligible);
         capture.scene_depth.Reset();
         if (!replacement) return false;
