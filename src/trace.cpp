@@ -97,7 +97,7 @@ Capture capture;
 bool f8_down{};
 bool f9_down{};
 bool f10_down{};
-bool f11_down{};
+bool reprojection_key_down{};
 
 struct Lock {
     void lock() { AcquireSRWLockExclusive(&capture_lock); }
@@ -206,8 +206,8 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     if (GetForegroundWindow() != swapchain->get_hwnd()) return;
     const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     const bool image_down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
-    const bool reprojection_down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
-    const bool reprojection_requested = reprojection_down && !f11_down;
+    const bool reprojection_down = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
+    const bool reprojection_requested = reprojection_down && !reprojection_key_down;
     const bool image_requested = (image_down && !f9_down) || reprojection_requested;
     const bool constants_down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     const bool constants_requested = (constants_down && !f10_down) || reprojection_requested;
@@ -230,7 +230,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     f8_down = down;
     f9_down = image_down;
     f10_down = constants_down;
-    f11_down = reprojection_down;
+    reprojection_key_down = reprojection_down;
 }
 
 void destroy_swapchain(api::swapchain* swapchain, bool)
