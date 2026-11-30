@@ -8,7 +8,11 @@
 namespace ffxi::runtime {
 
 inline constexpr char guide_shader[] = R"hlsl(
+#ifdef SCENE_ARRAY
+Texture2DArray<float4> scene : register(t0);
+#else
 Texture2D<float4> scene : register(t0);
+#endif
 Texture2D<float> device_depth : register(t1);
 RWTexture2D<float4> color_out : register(u0);
 RWTexture2D<float> depth_out : register(u1);
@@ -32,7 +36,11 @@ float3 to_linear(float3 c)
 void prepare(uint3 tid : SV_DispatchThreadID)
 {
     if (any(tid.xy >= extent)) return;
+#ifdef SCENE_ARRAY
+    float4 c = scene.Load(int4(tid.xy, 0, 0));
+#else
     float4 c = scene.Load(int3(tid.xy, 0));
+#endif
     color_out[tid.xy] = float4(hardware_srgb ? c.rgb : to_linear(c.rgb), c.a);
     float d = device_depth.Load(int3(tid.xy, 0));
     depth_out[tid.xy] = d;
@@ -97,15 +105,7 @@ public:
         require(device->CreateShaderResourceView(depth_.Get(), &depth_desc, &depth_view_), "Could not create depth SRV");
         require(device->CreateShaderResourceView(session.texture(output), nullptr, &linear_view_),
                 "Could not read shared FSR output");
-        D3D11_SHADER_RESOURCE_VIEW_DESC display_desc{};
-        display_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        display_desc.Texture2D.MipLevels = 1;
-        display_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        require(device->CreateShaderResourceView(local_[output].Get(), &display_desc, &display_view_),
-                "Could not create UNORM output scene SRV");
-        display_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-        require(device->CreateShaderResourceView(local_[output].Get(), &display_desc, &srgb_display_view_),
-                "Could not create sRGB output scene SRV");
+        create_display_views(device, false);
 
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(Parameters);
@@ -121,13 +121,17 @@ public:
         D3D11_SHADER_RESOURCE_VIEW_DESC scene_desc{};
         scene->GetDesc(&scene_desc);
         const bool srgb = scene_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        const bool array = scene_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        const bool plain = scene_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D;
+        const auto mip = array ? scene_desc.Texture2DArray.MostDetailedMip :
+                         plain ? scene_desc.Texture2D.MostDetailedMip : 0u;
+        const auto slices = array ? scene_desc.Texture2DArray.ArraySize : plain ? 1u : 0u;
         if ((!srgb && scene_desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) ||
-            scene_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
-            scene_desc.Texture2D.MostDetailedMip != 0) {
+            slices != 1 || mip != 0) {
             char error[160];
-            std::snprintf(error, sizeof(error), "Unsupported scene color view (DXGI format=%u dimension=%u mip=%u)",
+            std::snprintf(error, sizeof(error), "Unsupported scene color view (DXGI format=%u dimension=%u mip=%u slices=%u)",
                           static_cast<unsigned>(scene_desc.Format), static_cast<unsigned>(scene_desc.ViewDimension),
-                          scene_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D ? scene_desc.Texture2D.MostDetailedMip : 0u);
+                          mip, slices);
             throw std::runtime_error(error);
         }
         ComPtr<ID3D11Texture2D> source_depth;
@@ -147,6 +151,14 @@ public:
             throw std::runtime_error(error);
         }
 
+        if (array && !prepare_array_) {
+            ComPtr<ID3D11Device> device;
+            immediate->GetDevice(&device);
+            const D3D_SHADER_MACRO array_view[]{{"SCENE_ARRAY", "1"}, {nullptr, nullptr}};
+            prepare_array_ = compile(device.Get(), "prepare", array_view);
+            create_display_views(device.Get(), true);
+        }
+
         Parameters params{camera.projection, camera.viewport, {}, previous.projection,
                           previous.viewport, extent_, jitter, srgb ? 1u : 0u};
         if (!trace_motion::relative_view(camera, previous, params.previous_from_current))
@@ -157,7 +169,7 @@ public:
         auto* bound_cb = constants_.Get();
         const std::array<ID3D11ShaderResourceView*, 2> inputs{scene, depth_view_.Get()};
         const std::array outputs{uavs_[0].Get(), uavs_[1].Get(), uavs_[2].Get()};
-        commands_->CSSetShader(prepare_.Get(), nullptr, 0);
+        commands_->CSSetShader(array ? prepare_array_.Get() : prepare_.Get(), nullptr, 0);
         commands_->CSSetConstantBuffers(0, 1, &bound_cb);
         commands_->CSSetShaderResources(0, 2, inputs.data());
         commands_->CSSetUnorderedAccessViews(0, 3, outputs.data(), nullptr);
@@ -167,7 +179,7 @@ public:
         for (size_t i = color; i <= motion; ++i)
             commands_->CopyResource(session.texture(static_cast<Texture>(i)), local_[i].Get());
         execute(immediate);
-        encoded_view_ = srgb ? srgb_display_view_.Get() : display_view_.Get();
+        encoded_view_ = display_views_[array][srgb].Get();
     }
 
     ID3D11ShaderResourceView* encode(ID3D11DeviceContext* immediate)
@@ -203,10 +215,29 @@ private:
         if (FAILED(result)) throw std::runtime_error(message);
     }
 
-    static ComPtr<ID3D11ComputeShader> compile(ID3D11Device* device, const char* entry)
+    void create_display_views(ID3D11Device* device, bool array)
+    {
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        if (array) {
+            desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            desc.Texture2DArray = {0, 1, 0, 1};
+        } else {
+            desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            desc.Texture2D = {0, 1};
+        }
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        require(device->CreateShaderResourceView(local_[output].Get(), &desc, &display_views_[array][0]),
+                "Could not create UNORM output scene SRV");
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        require(device->CreateShaderResourceView(local_[output].Get(), &desc, &display_views_[array][1]),
+                "Could not create sRGB output scene SRV");
+    }
+
+    static ComPtr<ID3D11ComputeShader> compile(ID3D11Device* device, const char* entry,
+                                              const D3D_SHADER_MACRO* defines = nullptr)
     {
         ComPtr<ID3DBlob> bytecode, errors;
-        if (FAILED(D3DCompile(guide_shader, sizeof(guide_shader) - 1, "FFXI temporal guides", nullptr, nullptr,
+        if (FAILED(D3DCompile(guide_shader, sizeof(guide_shader) - 1, "FFXI temporal guides", defines, nullptr,
                               entry, "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &bytecode, &errors)))
             throw std::runtime_error(errors ? static_cast<const char*>(errors->GetBufferPointer())
                                             : "Could not compile guide compute shader");
@@ -240,11 +271,12 @@ private:
 
     Extent extent_;
     ComPtr<ID3D11DeviceContext> commands_;
-    ComPtr<ID3D11ComputeShader> prepare_, encode_;
+    ComPtr<ID3D11ComputeShader> prepare_, prepare_array_, encode_;
     std::array<ComPtr<ID3D11Texture2D>, texture_count> local_;
     std::array<ComPtr<ID3D11UnorderedAccessView>, texture_count> uavs_;
     ComPtr<ID3D11Texture2D> depth_;
-    ComPtr<ID3D11ShaderResourceView> depth_view_, linear_view_, display_view_, srgb_display_view_;
+    ComPtr<ID3D11ShaderResourceView> depth_view_, linear_view_;
+    std::array<std::array<ComPtr<ID3D11ShaderResourceView>, 2>, 2> display_views_;
     ID3D11ShaderResourceView* encoded_view_{};
     ComPtr<ID3D11Buffer> constants_;
 };
