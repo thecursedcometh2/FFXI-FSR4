@@ -1,0 +1,194 @@
+#include "d3d.hpp"
+#include "fsr.hpp"
+#include "runtime_protocol.hpp"
+
+#include <array>
+#include <charconv>
+#include <filesystem>
+#include <memory>
+#include <string_view>
+
+using namespace ffxi;
+using namespace ffxi::runtime;
+
+namespace {
+
+struct Unmap {
+    void operator()(Channel* mapping) const { UnmapViewOfFile(mapping); }
+};
+
+HANDLE parse_handle(std::string_view text)
+{
+    uintptr_t value{};
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    DWORD flags{};
+    auto handle = reinterpret_cast<HANDLE>(value);
+    if (!value || result.ec != std::errc{} || result.ptr != text.data() + text.size() ||
+        !GetHandleInformation(handle, &flags)) throw std::runtime_error("Invalid inherited handle");
+    return handle;
+}
+
+std::filesystem::path amd_loader()
+{
+    wchar_t exe[MAX_PATH]{};
+    const auto count = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (!count || count >= MAX_PATH) throw std::runtime_error("Could not locate the runtime worker");
+    return std::filesystem::path(exe).parent_path() / "amd_fidelityfx_loader_dx12.dll";
+}
+
+ComPtr<ID3D12Device> open_device(const Channel& channel)
+{
+    ComPtr<IDXGIFactory4> factory;
+    check_hr(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "Create DXGI factory");
+    const LUID luid{channel.adapter_low, channel.adapter_high};
+    ComPtr<IDXGIAdapter1> adapter;
+    check_hr(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)), "Open game graphics adapter");
+    ComPtr<ID3D12Device> device;
+    check_hr(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)), "Create D3D12 device");
+    return device;
+}
+
+Backend select_backend(BackendChoice requested)
+{
+    if (requested == BackendChoice::fsr31) return Backend::fsr31;
+    if (requested == BackendChoice::fsr4) return Backend::fsr4;
+    return Backend::automatic;
+}
+
+class Renderer {
+public:
+    explicit Renderer(Channel& channel)
+        : device_(open_device(channel)), commands_(device_.Get()),
+          fsr_(amd_loader(), device_.Get(), channel.extent, select_backend(channel.requested), false),
+          extent_(channel.extent)
+    {
+        constexpr auto flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+                               D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+        constexpr std::array formats{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
+                                     DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+        for (size_t i = 0; i < resources_.size(); ++i)
+            resources_[i] = texture(device_.Get(), extent_, formats[i], flags,
+                                    D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_FLAG_SHARED);
+        result_ = texture(device_.Get(), extent_, formats[output], D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                          D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        check_hr(device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence_)), "Create shared frame fence");
+    }
+
+    void publish(Channel& channel)
+    {
+        const auto phases = fsr_.jitter_phase_count();
+        if (phases <= 0 || phases > static_cast<int32_t>(max_jitter_phases))
+            throw std::runtime_error("Unsupported jitter phase count");
+        jitter_count_ = static_cast<uint32_t>(phases);
+        for (uint32_t i = 0; i < jitter_count_; ++i) {
+            jitter_[i] = fsr_.jitter(static_cast<int32_t>(i));
+            if (!valid_native_frame({0, 0, extent_, extent_, jitter_[i], 16.f, true}))
+                throw std::runtime_error("Invalid AMD jitter sample");
+        }
+        channel.jitter_count = jitter_count_;
+        channel.jitter = jitter_;
+        channel.effective = fsr_.effective() == Backend::fsr4 ? BackendChoice::fsr4 : BackendChoice::fsr31;
+        for (size_t i = 0; i < resources_.size(); ++i)
+            channel.texture_handles[i] = share(resources_[i].Get(), i);
+        channel.fence_handle = share(fence_.Get(), texture_count);
+        channel.status = Status::ready;
+    }
+
+    void render(const FrameRequest& request)
+    {
+        if (!valid_request(request, completed_, jitter_count_)) throw std::runtime_error("Invalid or out-of-order frame");
+        wait_gpu(fence_.Get(), input_ticket(request.sequence));
+
+        commands_.begin();
+        auto* list = commands_.list.Get();
+        for (size_t i = color; i <= motion; ++i)
+            transition(list, resources_[i].Get(), D3D12_RESOURCE_STATE_COMMON,
+                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        const Frame frame{request.sequence, 1, extent_, extent_, jitter_[request.jitter_phase],
+                          request.delta_ms, request.reset != 0};
+        fsr_.record(list, {resources_[color].Get(), resources_[depth].Get(), resources_[motion].Get(), result_.Get()},
+                    frame, request.near_plane, request.far_plane, request.vertical_fov, 0.f);
+        for (size_t i = color; i <= motion; ++i)
+            transition(list, resources_[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_COMMON);
+        transition(list, result_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyResource(resources_[output].Get(), result_.Get());
+        transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        transition(list, result_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        commands_.execute();
+
+        const auto ticket = output_ticket(request.sequence);
+        if (FAILED(commands_.queue->Signal(fence_.Get(), ticket))) ExitProcess(2);
+        wait_gpu(fence_.Get(), ticket);
+        fsr_.completed(frame);
+        completed_ = request.sequence;
+    }
+
+private:
+    uint64_t share(ID3D12DeviceChild* object, size_t index)
+    {
+        HANDLE handle{};
+        check_hr(device_->CreateSharedHandle(object, nullptr, GENERIC_ALL, nullptr, &handle), "Create shared GPU handle");
+        handles_[index] = std::make_unique<Handle>(handle);
+        return reinterpret_cast<uintptr_t>(handle);
+    }
+
+    std::array<std::unique_ptr<Handle>, texture_count + 1> handles_;
+    ComPtr<ID3D12Device> device_;
+    Commands commands_;
+    Fsr fsr_;
+    Extent extent_;
+    std::array<ComPtr<ID3D12Resource>, texture_count> resources_;
+    ComPtr<ID3D12Resource> result_;
+    ComPtr<ID3D12Fence> fence_;
+    std::array<Vec2, max_jitter_phases> jitter_{};
+    uint32_t jitter_count_{};
+    uint32_t completed_{};
+};
+
+int serve(Channel& channel, HANDLE request, HANDLE response, HANDLE client)
+{
+    try {
+        if (channel.magic != signature || channel.protocol != version || !supported_extent(channel.extent) ||
+            !supported_backend(channel.requested)) throw std::runtime_error("Unsupported runtime protocol or configuration");
+        Renderer renderer(channel);
+        renderer.publish(channel);
+        SetEvent(response);
+        for (;;) {
+            const HANDLE events[]{client, request};
+            const auto received = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            if (received == WAIT_OBJECT_0) return 0;
+            if (received != WAIT_OBJECT_0 + 1) throw std::runtime_error("Could not wait for game frame");
+            if (channel.operation == Operation::stop) return 0;
+            if (channel.operation != Operation::frame) throw std::runtime_error("Unknown runtime command");
+            const auto frame = channel.request;
+            renderer.render(frame);
+            channel.completed_sequence = frame.sequence;
+            channel.status = Status::complete;
+            SetEvent(response);
+        }
+    } catch (const std::exception& error) {
+        std::snprintf(channel.error.data(), channel.error.size(), "%s", error.what());
+        channel.status = Status::failed;
+        SetEvent(response);
+        return 1;
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try {
+        if (argc != 6 || std::string_view(argv[1]) != "--inherited-session") return 1;
+        const Handle mapping(parse_handle(argv[2])), request(parse_handle(argv[3])),
+                     response(parse_handle(argv[4])), client(parse_handle(argv[5]));
+        std::unique_ptr<Channel, Unmap> channel(
+            static_cast<Channel*>(MapViewOfFile(mapping.get(), FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Channel))));
+        if (!channel) return 1;
+        return serve(*channel, request.get(), response.get(), client.get());
+    } catch (const std::exception&) {
+        return 1;
+    }
+}

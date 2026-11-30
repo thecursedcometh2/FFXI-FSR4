@@ -4,6 +4,7 @@
 #include "trace_constants.hpp"
 #include "trace_shader.hpp"
 #include "trace_jitter.hpp"
+#include "runtime_experiment.hpp"
 
 #include <array>
 #include <atomic>
@@ -90,6 +91,7 @@ struct Capture {
     bool raw_depth_requested{};
     unsigned burst_frame{};
     bool jitter_pair{};
+    bool experiment_frame{};
     trace_jitter::Probe jitter;
     trace_motion::Camera camera;
     trace_motion::Camera previous_camera;
@@ -108,6 +110,9 @@ bool f10_down{};
 bool reprojection_key_down{};
 bool burst_keys_down{};
 bool jitter_keys_down{};
+bool experiment_keys_down{};
+HMODULE addon_module{};
+ffxi::runtime::Experiment experiment;
 
 struct Lock {
     void lock() { AcquireSRWLockExclusive(&capture_lock); }
@@ -124,6 +129,7 @@ bool recording(api::command_list* command)
 
 void append(Entry entry)
 {
+    if (capture.experiment_frame) return;
     if (capture.count < capture.entries.size()) capture.entries[capture.count++] = entry;
     else ++capture.omitted;
 }
@@ -223,9 +229,18 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
             reshade::log::message(Level::info, message);
             capture.jitter.reset();
         }
-        if (!capture.burst_frame) finish_capture();
+        if (capture.experiment_frame) {
+            if (!experiment.rendered) experiment.missing_frame();
+            capture.jitter.reset();
+        } else if (!capture.burst_frame) {
+            finish_capture();
+        }
     }
     if (GetForegroundWindow() != swapchain->get_hwnd()) return;
+    const bool experiment_down = (GetAsyncKeyState(VK_OEM_3) & 0x8000) != 0 &&
+                                 (GetAsyncKeyState(VK_F4) & 0x8000) != 0;
+    if (experiment_down && !experiment_keys_down && !capture.swapchain) experiment.toggle();
+    experiment_keys_down = experiment_down;
     const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     const bool image_down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
     const bool reprojection_down = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
@@ -240,7 +255,17 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     const bool image_requested = (image_down && !f9_down) || reprojection_requested;
     const bool constants_down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     const bool constants_requested = (constants_down && !f10_down) || reprojection_requested;
-    if (((down && !f8_down) || image_requested || constants_requested) && !capture.swapchain) {
+    const bool diagnostic = (down && !f8_down) || image_requested || constants_requested;
+    if ((diagnostic || experiment.enabled()) && !capture.swapchain) {
+        capture.experiment_frame = experiment.enabled() && !diagnostic;
+        if (experiment.enabled()) {
+            experiment.begin_frame();
+            if (diagnostic) experiment.reset_history();
+        }
+        if (capture.experiment_frame && experiment.ready()) {
+            const auto jitter = experiment.jitter();
+            capture.jitter.begin(queue->get_device(), jitter.x, jitter.y);
+        }
         capture.constants_requested = constants_requested;
         capture.shader_assembly_requested = constants_down && !f10_down && !reprojection_requested;
         capture.raw_depth_requested = reprojection_requested;
@@ -278,6 +303,7 @@ void destroy_swapchain(api::swapchain* swapchain, bool)
     capture.swapchain = nullptr;
     capture.scene_depth.Reset();
     capture.jitter.reset();
+    if (capture.experiment_frame) experiment.stop("Experimental FSR disabled after swap-chain change", true);
     reshade::log::message(Level::warning, "FFXI trace cancelled because the swap chain was destroyed or resized");
 }
 
@@ -297,7 +323,8 @@ void targets(api::command_list* command, uint32_t count, const api::resource_vie
         entry.first.height == entry.second.height &&
         (entry.first.width > capture.initial_backbuffer.width || entry.first.height > capture.initial_backbuffer.height)) {
         capture.scene_target = entry.first;
-        if (capture.image_stamp && !capture.image_output) {
+        if ((capture.image_stamp && !capture.image_output) ||
+            (capture.experiment_frame && !experiment.attempted)) {
             auto* native_depth = reinterpret_cast<ID3D11DepthStencilView*>(static_cast<uintptr_t>(depth.handle));
             native_depth->GetResource(capture.scene_depth.ReleaseAndGetAddressOf());
         }
@@ -443,6 +470,7 @@ void draw_marker(api::command_list* command)
     if (capture.image_stamp && (!capture.image_output || capture.output_pending))
         capture_images(command);
     if (capture.constants_requested) capture_constants(command);
+    if (capture.experiment_frame) return;
     if (capture.count && capture.omitted == 0) {
         auto& last = capture.entries[capture.count - 1];
         if (last.kind == Kind::draw && last.vertex_shader == capture.vertex_shader &&
@@ -467,9 +495,32 @@ bool draw_jittered(api::command_list* command, Draw&& issue)
 {
     if (!recording(command)) return false;
     std::scoped_lock guard(lock);
-    if (!recording(command) || !capture.jitter_pair || capture.burst_frame != 2 ||
-        !capture.scene_target.id || capture.current_target.id != capture.scene_target.id) return false;
+    if (!recording(command) || !capture.scene_target.id) return false;
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
+    const auto& target = capture.current_target;
+    if (capture.experiment_frame && experiment.enabled() && !experiment.attempted &&
+        target.id && target.id != capture.initial_backbuffer.id &&
+        target.width == capture.initial_backbuffer.width && target.height == capture.initial_backbuffer.height &&
+        capture.pixel_input.id == capture.scene_target.id) {
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> original;
+        native->PSGetShaderResources(0, 1, &original);
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        if (original) original->GetResource(&resource);
+        if (reinterpret_cast<uintptr_t>(resource.Get()) != capture.scene_target.id) return false;
+        auto* replacement = experiment.process(native, addon_module,
+            {capture.scene_target.width, capture.scene_target.height}, original.Get(),
+            capture.scene_depth.Get(), capture.jitter.camera, capture.jitter.applied, capture.jitter.eligible);
+        capture.scene_depth.Reset();
+        if (!replacement) return false;
+        native->PSSetShaderResources(0, 1, &replacement);
+        issue(native);
+        auto* restore = original.Get();
+        native->PSSetShaderResources(0, 1, &restore);
+        return true;
+    }
+    const bool jittering = (capture.jitter_pair && capture.burst_frame == 2) ||
+                           (capture.experiment_frame && experiment.ready() && !experiment.attempted);
+    if (!jittering || target.id != capture.scene_target.id) return false;
     return capture.jitter.draw(native, capture.vertex_shader, capture.scene_target.width,
                                capture.scene_target.height, issue);
 }
@@ -551,6 +602,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         if (!reshade::register_addon(module)) return FALSE;
+        addon_module = module;
         reshade::register_event<Event::present>(present);
         reshade::register_event<Event::destroy_swapchain>(destroy_swapchain);
         reshade::register_event<Event::bind_render_targets_and_depth_stencil>(targets);

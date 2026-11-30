@@ -31,6 +31,7 @@ public:
     Fsr& operator=(const Fsr&) = delete;
 
     Backend effective() const { return effective_; }
+    int32_t jitter_phase_count() const { return phases_; }
     Vec2 jitter(int32_t index);
     void record(ID3D12GraphicsCommandList* list, Inputs inputs, const Frame& frame,
                 float near_plane, float far_plane, float vertical_fov, float sharpness);

@@ -13,7 +13,11 @@ $Stage = (Resolve-Path -LiteralPath $Stage).Path
 $Dependencies = (Resolve-Path -LiteralPath $Dependencies).Path
 $Output = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw "Refusing to replace $Output." }
-$required = @('probe/ffxi-fsr-probe.exe', 'probe/probe.ini', 'trace/ffxi-pass-trace.addon32', 'trace/ffxi-share-client.exe')
+$required = @(
+    'probe/ffxi-fsr-probe.exe', 'probe/probe.ini',
+    'ffxi-fsr-runtime/ffxi-fsr-runtime.exe', 'ffxi-fsr-runtime/runtime.ini',
+    'trace/ffxi-pass-trace.addon32', 'trace/ffxi-share-client.exe'
+)
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("ffxi-validation-" + [Guid]::NewGuid().ToString('n'))
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null

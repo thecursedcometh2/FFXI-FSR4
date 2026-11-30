@@ -63,6 +63,12 @@ The F10 assembly capture returned 15 draw samples, 60 readable buffer slots, eig
 
 For an offset of `(dx, dy)` in render pixels (positive X right, positive Y down), add `(2*dx/width) * row38` to row 35 and `(-2*dy/height) * row38` to row 36. This offsets clip X and Y by the corresponding fraction of clip W, leaving Z and W unchanged in the observed world shaders. A jitter test must account for draws that use screen coordinates and verify the applied sample displacement separately. No shader or projection was changed in this capture.
 
+### Applied world jitter
+
+The stationary backtick/F3 pair had identical logged camera transforms and projection inputs before the diagnostic patch. Frame 1 applied zero offsets. Frame 2 mirrored 2,277 buffer updates and applied the configured offset to all 2,261 eligible world draws. The fit to about 2.03 million smooth, non-far depth samples recovered a screen shift of +0.7497 pixels horizontally and −0.7500 pixels vertically in the native 4096×4096 render grid. The fit uses the original pixel positions of sampled depth values and rejects large residuals at discontinuities. At the requested offset the median residual fell from 89 to 0.2 packed depth counts.
+
+This validates the controlled projection shift for the tested frame. It does not measure jitter sequence timing, ordinary frame overhead, dynamic object motion, or FSR accumulation in the game.
+
 ### F12 camera reprojection
 
 Both captures saved the matching raw-depth and scene pair with 12 sampled draws, 48 readable buffer slots, and zero trace omissions each. For both frames, matching world draws 8 and 24 agreed on the view and projection. The projection stayed constant across the camera turn.
@@ -76,6 +82,10 @@ This supports the screen-space convention and camera-only reprojection for stati
 The backtick/F2 capture produced both frames on the same swap chain with one readable camera slot per frame. The capture names are 47 ms apart, which includes diagnostic work. Both sampled draw 8 and reported the same perspective projection and 4096×4096 viewport. The view matrix changed as the camera turned.
 
 Using the offline test above, 99.38% of valid overlapping samples agreed with the destination depth in each direction. Mean absolute color error per channel on all valid overlapping samples fell from 13.63 to 9.26 counts forward and from 13.60 to 9.04 backward. Predicted displacement among depth-consistent samples was typically around one pixel in the 1536×1536 preview. This is evidence for the camera component of motion at a consecutive-frame interval. The D3D11 diagnostic also passed on a later two-frame capture. The second frame’s 768×768 vector grid covers the 4096×4096 scene. All 586,688 valid GPU vectors matched the independent double-precision CPU calculation within 0.0014 native render pixels; the 95th percentile error was 0.00064 pixel. The GPU and CPU rejected the same 3,136 invalid samples. This validates the diagnostic’s camera-only vectors and their current-to-previous direction and units. Independently moving geometry and applied jitter remain separate validation steps.
+
+## First in-game Native AA test
+
+Follow the [in-game install instructions](BUILDING.md#try-in-game-native-aa). Keep the tested launcher, dimensions and dgVoodoo2 settings for the first run. With the experiment enabled, record the effective provider and whether the first-frame message appears. Compare a still view and a slow camera pan with the experiment off and on. Note any blank frames, color shifts, trails or stalls. Save `ReShade.log`, including any disable message. Repeat with explicit providers after the first test succeeds.
 
 ## FFXI capture and acceptance gates
 

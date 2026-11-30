@@ -58,14 +58,19 @@ $head = Invoke-Git -C $reShade rev-parse --verify HEAD
 $changes = Invoke-Git -C $reShade status --porcelain --untracked-files=all -- include LICENSE.md
 if ($head -ne $lock.reshade.commit -or $changes) { throw 'ReShade headers require a clean pinned checkout.' }
 
+if ($InstallRuntimeTo) {
+    $hasProbe = Test-Path -LiteralPath (Join-Path $InstallRuntimeTo 'ffxi-fsr-probe.exe') -PathType Leaf
+    $hasWorker = Test-Path -LiteralPath (Join-Path $InstallRuntimeTo 'ffxi-fsr-runtime.exe') -PathType Leaf
+    if (!$hasProbe -and !$hasWorker) {
+        throw 'InstallRuntimeTo must contain ffxi-fsr-probe.exe or ffxi-fsr-runtime.exe.'
+    }
+}
+
 if ($Runtime -or $InstallRuntimeTo) {
     foreach ($entry in $lock.amd.runtime.GetEnumerator()) {
         $source = Join-Path $amdRoot $entry.Key
         Receive-VerifiedFile "$amdUri/$($entry.Key)" $source $entry.Value
         if ($InstallRuntimeTo) {
-            if (!(Test-Path -LiteralPath (Join-Path $InstallRuntimeTo 'ffxi-fsr-probe.exe') -PathType Leaf)) {
-                throw 'InstallRuntimeTo must be an installed probe directory.'
-            }
             $target = Join-Path $InstallRuntimeTo (Split-Path -Leaf $source)
             if (Test-Path -LiteralPath $target) {
                 if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $entry.Value) {

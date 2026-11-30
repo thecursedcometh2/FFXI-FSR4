@@ -189,11 +189,13 @@ Vec2 Fsr::jitter(int32_t index)
 void Fsr::record(ID3D12GraphicsCommandList* list, Inputs inputs, const Frame& frame,
                  float near_plane, float far_plane, float vertical_fov, float sharpness)
 {
+    const auto format = inputs.color ? inputs.color->GetDesc().Format : DXGI_FORMAT_UNKNOWN;
     if (!valid_native_frame(frame) || frame.input != size_ ||
-        !matches(inputs.color, size_, DXGI_FORMAT_R8G8B8A8_UNORM) ||
+        (format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+        !matches(inputs.color, size_, format) ||
         !matches(inputs.depth, size_, DXGI_FORMAT_R32_FLOAT) ||
         !matches(inputs.motion, size_, DXGI_FORMAT_R16G16_FLOAT) ||
-        !matches(inputs.output, size_, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
+        !matches(inputs.output, size_, format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
         inputs.color == inputs.output)
         throw std::runtime_error("Resources violate the Native AA frame contract");
 

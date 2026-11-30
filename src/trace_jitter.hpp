@@ -1,6 +1,7 @@
 #pragma once
 
 #include "trace_shader.hpp"
+#include "trace_motion.hpp"
 
 #include <array>
 #include <cmath>
@@ -13,11 +14,13 @@ inline constexpr float offset_y = -0.75f;
 
 class Probe {
 public:
-    void begin(reshade::api::device* device)
+    void begin(reshade::api::device* device, float x = offset_x, float y = offset_y)
     {
         reset();
         device_ = device;
         thread_ = GetCurrentThreadId();
+        x_ = x;
+        y_ = y;
     }
 
     void reset()
@@ -32,6 +35,7 @@ public:
         replacement_.Reset();
         replacement_size_ = 0;
         mirrored = eligible = applied = 0;
+        camera = {};
     }
 
     void map(reshade::api::device* device, reshade::api::resource resource, uint64_t offset,
@@ -113,12 +117,22 @@ public:
                 replacement_size_ = entry.size;
             }
 
+            if (!camera.valid() && viewport.MinDepth == 0.f && viewport.MaxDepth == 1.f) {
+                trace_motion::Float4 position{};
+                std::memcpy(position.data(), entry.bytes.data() + 30 * 16, 16);
+                if (position[0] != 0.f || position[1] != 0.f || position[2] != 0.f) {
+                    std::memcpy(camera.view.data(), entry.bytes.data() + 23 * 16, 48);
+                    camera.projection = {projection[0][0], projection[1][1], projection[2][2], projection[2][3]};
+                    camera.viewport = {viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height};
+                }
+            }
+
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (FAILED(context->Map(replacement_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
             auto* bytes = static_cast<unsigned char*>(mapped.pData);
             for (size_t c = 0; c < 4; ++c) {
-                projection[0][c] += 2.f * offset_x / viewport.Width * projection[3][c];
-                projection[1][c] -= 2.f * offset_y / viewport.Height * projection[3][c];
+                projection[0][c] += 2.f * x_ / viewport.Width * projection[3][c];
+                projection[1][c] -= 2.f * y_ / viewport.Height * projection[3][c];
             }
             std::memcpy(bytes, entry.bytes.data(), entry.size);
             std::memcpy(bytes + 35 * 16, projection.data(), sizeof(projection));
@@ -136,6 +150,7 @@ public:
     }
 
     unsigned mirrored{}, eligible{}, applied{};
+    trace_motion::Camera camera;
 
 private:
     static constexpr size_t capacity = 4096;
@@ -183,6 +198,7 @@ private:
 
     reshade::api::device* device_{};
     DWORD thread_{};
+    float x_{}, y_{};
     std::array<Mirror, 16> mirrors_{};
     std::array<Shader, 24> shaders_{};
     Microsoft::WRL::ComPtr<ID3D11Buffer> replacement_;

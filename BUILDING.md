@@ -1,17 +1,17 @@
 # Build and install the FFXI-FSR4 tools on Windows
 
-There are two things you can try today. The **standalone FSR probe** runs a test scene on your graphics card without launching Final Fantasy XI. The **ReShade diagnostic add-on** records one FFXI frame's rendering activity for troubleshooting. **In-game FSR is still in development.** Installing the diagnostic leaves the game's image unchanged.
-
+The **standalone FSR probe** runs a test scene on your graphics card. The **ReShade add-on** can collect FFXI diagnostics and run an opt-in Native AA experiment in the game.
 - **I have a build ZIP.** Start at [Use a prebuilt ZIP](#use-a-prebuilt-zip).
 - **I have the source files.** Start at [Build the tools yourself](#build-the-tools-yourself).
 - **I want to try AMD FSR on my PC.** Once you have the tools, go to [Run the standalone FSR probe](#run-the-standalone-fsr-probe).
+- **I want to try FSR in FFXI.** Go to [Try in-game Native AA](#try-in-game-native-aa).
 - **I want to collect a trace from FFXI.** Once you have the tools, go to [Install the FFXI diagnostic](#install-the-ffxi-diagnostic).
 
 ## Use a prebuilt ZIP
 
-If you have access to a successful **Build validation tools** run on GitHub, open that run under **Actions**. Download **ffxi-fsr-validation** from **Artifacts**. Extract the download. If it contains an inner ZIP, extract that ZIP too. You can also use a ZIP made with the packaging command below.
+Sign in to GitHub and open a successful **Build validation tools** run from the `validation-tools` branch that includes the Native AA worker. [Build runs](https://github.com/thecursedcometh2/FFXI-FSR4/actions/workflows/build.yml?branch=validation-tools) Download **ffxi-fsr-validation** from **Artifacts**. Extract the download. If it contains an inner ZIP, extract that ZIP too. You can also use a ZIP made with the packaging command below.
 
-Open the extracted folder in File Explorer. At the same level you should see `probe`, `trace`, and `scripts`. Keep these folders together. If a build ZIP is unavailable, use the source build steps below.
+Open the extracted folder in File Explorer. At the same level you should see `probe`, `trace`, `ffxi-fsr-runtime`, and `scripts`. Keep these folders together. If a build ZIP is unavailable, use the source build steps below.
 
 To open PowerShell in the extracted folder, click the File Explorer address bar, type `pwsh`, and press **Enter**. Install [PowerShell 7](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows) if Windows cannot find `pwsh`. Install [Git for Windows](https://git-scm.com/download/win) if you plan to download the AMD runtime with the included script. You can skip both for a diagnostic-only install through File Explorer.
 
@@ -54,7 +54,7 @@ This downloads the pinned AMD SDK headers and ReShade source files. Wait for `Ve
 
 If PowerShell says the script was blocked because it came from a download, review the script and its source. For a trusted copy, right-click `Fetch-Dependencies.ps1` in File Explorer, select **Properties**, and use **Unblock** if Windows offers it. If your PC is managed and still blocks the script, check with its administrator.
 
-### 4. Build the 64-bit probe
+### 4. Build the 64-bit probe and Native AA worker
 
 Run each command in order. Stop at the first error so you can see which step failed.
 
@@ -66,7 +66,7 @@ ctest --test-dir out/x64 -C Release --output-on-failure
 cmake --install out/x64 --config Release --prefix out/stage
 ```
 
-The first command prepares the build and the second creates the executable. Look for `100% tests passed` and `Compiled both standalone raster shaders` before running the last command. That command copies the finished probe and its settings into `out\stage\probe`.
+The first command prepares the build and the second creates the executable. Look for `100% tests passed` and `Compiled both standalone raster shaders` before running the last command. That command installs the probe and the Native AA worker, each with its settings file.
 
 ### 5. Build the 32-bit diagnostic and sharing client
 
@@ -83,6 +83,7 @@ $toolsPath = '.\out\stage'
 | Folder | Expected files |
 | --- | --- |
 | `out\stage\probe` | `ffxi-fsr-probe.exe`, `probe.ini` |
+| `out\stage\ffxi-fsr-runtime` | `ffxi-fsr-runtime.exe`, `runtime.ini` |
 | `out\stage\trace` | `ffxi-pass-trace.addon32`, `ffxi-share-client.exe` |
 
 If you want a ZIP to move to another Windows PC, run `.\scripts\Package.ps1` from the source folder. It creates `out\ffxi-fsr-validation.zip` and prints its SHA-256 checksum. If that ZIP already exists, use another filename, for example `.\scripts\Package.ps1 -Output out/ffxi-fsr-validation-2.zip`.
@@ -147,6 +148,24 @@ $LASTEXITCODE
 ```
 
 The test deliberately exercises a stalled helper and an early helper exit. These messages are expected if the test finishes with `GPU texture round trips passed` and exit code `0`.
+
+## Try in-game Native AA
+
+Use your working FFXI setup with dgVoodoo2 in Direct3D 11 mode and the full add-on build of ReShade. Close the game and launcher before replacing the add-on.
+
+1. From the extracted ZIP folder, open PowerShell 7 and run the command below. If you built from source, use `.\out\stage\ffxi-fsr-runtime` as the install path.
+
+   ```powershell
+   .\scripts\Fetch-Dependencies.ps1 -Runtime -InstallRuntimeTo .\ffxi-fsr-runtime
+   ```
+
+   Wait for `Verified pinned dependencies`. This puts the AMD DLLs beside the worker. `runtime.ini` defaults to `Backend = Auto`, which tries FSR 4 first, then FSR 3.1.
+
+2. Copy `ffxi-pass-trace.addon32` from the `trace` folder into the folder that already contains your ReShade add-on. Replace the older copy. Copy the entire `ffxi-fsr-runtime` folder next to the add-on. For the Forever Offline setup used in testing, both go in `O:\XIForeverOffline\Ashita\bootloader`.
+3. Launch the game as usual. Load a quiet scene, close the ReShade overlay and game menus, then hold the **backtick** key (the key above **Tab** on a US keyboard) and tap **F4** once. Wait a few seconds, then gently pan the camera. You can turn the experiment off with the same shortcut.
+4. Look for `Experimental FSR completed its first in-game Native AA frame` or `Experimental FSR disabled` in `ReShade.log`. Save that log along with any observations about the picture or frame rate.
+
+Camera motion is the only motion source in this build. Characters and nameplates can leave trails. Start with static scenery.
 
 ## Install the FFXI diagnostic
 

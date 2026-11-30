@@ -1,0 +1,84 @@
+#pragma once
+
+#include "temporal.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace ffxi::runtime {
+
+constexpr uint32_t signature = 0x31525846u; // FXR1
+constexpr uint32_t version = 1;
+constexpr uint32_t max_extent = 4096;
+constexpr uint32_t max_jitter_phases = 64;
+
+enum class BackendChoice : uint32_t { automatic, fsr31, fsr4 };
+enum class Status : uint32_t { starting, ready, complete, failed };
+enum class Operation : uint32_t { frame, stop };
+enum Texture : size_t { color, depth, motion, output, texture_count };
+
+struct FrameRequest {
+    uint32_t sequence{};
+    uint32_t reset{};
+    float delta_ms{};
+    float near_plane{};
+    float far_plane{};
+    float vertical_fov{};
+    uint32_t jitter_phase{};
+};
+
+// Private inherited mapping. Each side publishes data before signalling its
+// event, and reads the peer's data only after the corresponding event.
+struct alignas(8) Channel {
+    uint32_t magic{signature};
+    uint32_t protocol{version};
+    Extent extent{};
+    uint32_t adapter_low{};
+    int32_t adapter_high{};
+    BackendChoice requested{};
+    BackendChoice effective{};
+    Status status{};
+    Operation operation{};
+    uint32_t jitter_count{};
+    uint32_t completed_sequence{};
+    std::array<uint64_t, texture_count> texture_handles{};
+    uint64_t fence_handle{};
+    FrameRequest request{};
+    std::array<Vec2, max_jitter_phases> jitter{};
+    std::array<char, 256> error{};
+};
+
+static_assert(sizeof(FrameRequest) == 28);
+static_assert(offsetof(Channel, texture_handles) == 48);
+static_assert(offsetof(Channel, request) == 88);
+static_assert(sizeof(Channel) == 888);
+static_assert(std::is_trivially_copyable_v<Channel>);
+
+constexpr bool supported_extent(Extent extent)
+{
+    return extent.width >= 16 && extent.height >= 16 &&
+           extent.width <= max_extent && extent.height <= max_extent;
+}
+
+constexpr bool supported_backend(BackendChoice backend)
+{
+    return backend == BackendChoice::automatic || backend == BackendChoice::fsr31 ||
+           backend == BackendChoice::fsr4;
+}
+
+constexpr uint64_t input_ticket(uint32_t sequence) { return 2ull * sequence - 1; }
+constexpr uint64_t output_ticket(uint32_t sequence) { return 2ull * sequence; }
+
+inline bool valid_request(const FrameRequest& request, uint32_t previous_sequence, uint32_t jitter_count)
+{
+    return request.sequence > previous_sequence && request.sequence - previous_sequence == 1 &&
+           request.reset <= 1 && request.jitter_phase < jitter_count &&
+           std::isfinite(request.delta_ms) && request.delta_ms > 0.f && request.delta_ms <= 500.f &&
+           std::isfinite(request.near_plane) && request.near_plane > 0.f &&
+           std::isfinite(request.far_plane) && request.far_plane > request.near_plane &&
+           std::isfinite(request.vertical_fov) && request.vertical_fov > 0.f && request.vertical_fov < 3.142f;
+}
+
+} // namespace ffxi::runtime

@@ -1,4 +1,4 @@
-#include "temporal.hpp"
+#include "runtime_protocol.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -61,4 +61,19 @@ int main()
     ++frame.sequence;
     history.invalidate();
     CHECK(history.needs_reset(frame));
+
+    runtime::FrameRequest request{1, 1, 16.f, .1f, 100.f, 1.f, 0};
+    CHECK(runtime::supported_extent({4096, 4096}));
+    CHECK(!runtime::supported_extent({4097, 4096}));
+    CHECK(runtime::valid_request(request, 0, 8));
+    CHECK(!runtime::valid_request(request, 1, 8));
+    request.sequence = 3;
+    CHECK(!runtime::valid_request(request, 1, 8));
+    CHECK(runtime::input_ticket(request.sequence) == 5);
+    CHECK(runtime::output_ticket(request.sequence) == 6);
+    request.jitter_phase = 8;
+    CHECK(!runtime::valid_request(request, 2, 8));
+    request.jitter_phase = 0;
+    request.far_plane = std::numeric_limits<float>::infinity();
+    CHECK(!runtime::valid_request(request, 2, 8));
 }
