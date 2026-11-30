@@ -19,7 +19,7 @@ The test scene draws a striped background and an independently moving foreground
 
 The x64 test explicitly selects a D3D12 adapter. Capability selection uses the AMD runtime's provider enumeration, optional version override, effective-provider query and Native AA resolution query. It verifies provider family and queries jitter phase count before recording work. Auto attempts FSR 4, then FSR 3.1. The standalone fallback records the error and reruns the original rasterizer when configured. Capture readback is offline and no presentation window is used.
 
-The diagnostic add-on logs D3D11 immediate-context render-target and depth bindings, viewport, depth clears, copies, pixel-shader slot 0 textures, and draw groups with per-capture shader, blend, and depth-state handles. It arms on an F8 edge in the foreground window and emits at the next present. It caps output at 4096 entries per capture and reports omissions. It observes only the published ReShade API. A trace helps choose where to inspect actual textures and projections in a frame debugger.
+The diagnostic add-on logs D3D11 immediate-context render-target and depth bindings, viewport, depth clears, copies, pixel-shader slot 0 textures, and draw groups with per-capture shader, blend, and depth-state handles. It arms on an F8 edge in the foreground window and emits at the next present. It caps output at 8192 entries per capture and reports omissions. It observes only the published ReShade API. A trace helps choose where to inspect actual textures and projections in a frame debugger.
 
 ## Interoperability test protocol
 

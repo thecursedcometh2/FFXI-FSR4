@@ -55,7 +55,7 @@ struct Entry {
 };
 
 struct Capture {
-    std::array<Entry, 4096> entries;
+    std::array<Entry, 8192> entries;
     size_t count{};
     size_t omitted{};
     api::swapchain* swapchain{};
