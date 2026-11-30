@@ -178,6 +178,12 @@ To help identify which shader values describe the camera, stand still and press 
 
 F10 records up to two separated scene draws per vertex shader, eight shaders per capture, and up to 128 rows from constant-buffer slot 0 and 32 rows each from slots 1–3. This is an input diagnostic. Identifying the actual projection and separating it from object transforms requires comparing the resulting values.
 
+### Capture two views for camera reprojection with F11
+
+Stand still with the game menu closed and press **F11** once. Turn the camera slightly while keeping the character in place and the zoom unchanged. Try to keep the same nearby and distant objects in view. After the camera settles, press **F11** again.
+
+Open `%TEMP%` from **Win+R**. Each capture saves a `-scene.bmp` and a matching `-device-depth.bmp`. Upload both pairs and `ReShade.log` from the add-on folder. The raw depth BMP looks like false color because its RGB channels preserve the original 24-bit depth at each sampled pixel. Keep it as a BMP. Each capture logs the matching file prefix, scene/depth save status, viewport, and sampled camera constants.
+
 ### 3. Uninstall
 
 Close FFXI and its launcher. Remove **`ffxi-pass-trace.addon32`** from the add-on folder, or restore your previous copy if you updated one. Launch the game normally. To remove the standalone tools too, delete the dedicated extracted folder or the source build's `out\stage` folder once you've saved any captures or settings you want to keep.

@@ -11,12 +11,15 @@
 
 namespace trace_image {
 
+enum class Mode { color, depth_preview, depth_bits };
+
 // One-shot diagnostic. Read back the selected D3D11 texture and save a
 // bounded RGB preview. Row order is top-down to match the texture.
 inline bool save(ID3D11DeviceContext* context, ID3D11Resource* source, uint64_t stamp,
-                 const wchar_t* label, bool depth = false) noexcept
+                 const wchar_t* label, Mode mode = Mode::color) noexcept
 {
     if (!source) return false;
+    const bool depth = mode != Mode::color;
     try {
         using Microsoft::WRL::ComPtr;
         ComPtr<ID3D11Texture2D> texture;
@@ -69,12 +72,19 @@ inline bool save(ID3D11DeviceContext* context, ID3D11Resource* source, uint64_t 
                 if (depth) {
                     uint32_t packed{};
                     std::memcpy(&packed, rgba_pixel, sizeof(packed));
-                    const float z = float(packed & 0x00ffffffu) / 16777215.f;
-                    // Contrast curve for inspecting device depth without assuming camera planes.
-                    const auto gray = static_cast<uint8_t>(255.f / (1.f + 128.f * (1.f - z)));
-                    *out++ = gray;
-                    *out++ = gray;
-                    *out++ = gray;
+                    if (mode == Mode::depth_bits) {
+                        // BMP stores B, G, R. Recombine RGB as a 24-bit integer.
+                        *out++ = static_cast<uint8_t>(packed);
+                        *out++ = static_cast<uint8_t>(packed >> 8);
+                        *out++ = static_cast<uint8_t>(packed >> 16);
+                    } else {
+                        const float z = float(packed & 0x00ffffffu) / 16777215.f;
+                        // Contrast curve for inspecting device depth without assuming camera planes.
+                        const auto gray = static_cast<uint8_t>(255.f / (1.f + 128.f * (1.f - z)));
+                        *out++ = gray;
+                        *out++ = gray;
+                        *out++ = gray;
+                    }
                 } else {
                     *out++ = rgba_pixel[2];
                     *out++ = rgba_pixel[1];

@@ -84,6 +84,7 @@ struct Capture {
     bool depth_saved{};
     bool output_saved{};
     bool constants_requested{};
+    bool raw_depth_requested{};
     unsigned scene_draws{};
     unsigned constant_samples{};
     unsigned constant_slots{};
@@ -96,6 +97,7 @@ Capture capture;
 bool f8_down{};
 bool f9_down{};
 bool f10_down{};
+bool f11_down{};
 
 struct Lock {
     void lock() { AcquireSRWLockExclusive(&capture_lock); }
@@ -172,7 +174,14 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
         active_context.store(0, std::memory_order_relaxed);
         capture.swapchain = nullptr;
         capture.scene_depth.Reset();
-        if (capture.image_stamp) {
+        if (capture.raw_depth_requested) {
+            char message[210];
+            std::snprintf(message, sizeof(message),
+                          "FFXI reprojection capture [prefix=ffxi-trace-%lu-%llu scene=%s device-depth=%s]",
+                          GetCurrentProcessId(), static_cast<U64>(capture.image_stamp),
+                          capture.source_saved ? "saved" : "missing", capture.depth_saved ? "saved" : "missing");
+            reshade::log::message(capture.source_saved && capture.depth_saved ? Level::info : Level::warning, message);
+        } else if (capture.image_stamp) {
             if (capture.source_saved && capture.output_saved) {
                 char message[140];
                 std::snprintf(message, sizeof(message),
@@ -197,11 +206,14 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     if (GetForegroundWindow() != swapchain->get_hwnd()) return;
     const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     const bool image_down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
-    const bool image_requested = image_down && !f9_down;
+    const bool reprojection_down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+    const bool reprojection_requested = reprojection_down && !f11_down;
+    const bool image_requested = (image_down && !f9_down) || reprojection_requested;
     const bool constants_down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
-    const bool constants_requested = constants_down && !f10_down;
+    const bool constants_requested = (constants_down && !f10_down) || reprojection_requested;
     if (((down && !f8_down) || image_requested || constants_requested) && !capture.swapchain) {
         capture.constants_requested = constants_requested;
+        capture.raw_depth_requested = reprojection_requested;
         capture.scene_draws = capture.constant_samples = capture.constant_slots = 0;
         capture.shader_samples.fill({});
         if (constants_requested) reshade::log::message(Level::info, "FFXI constants begin");
@@ -218,6 +230,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     f8_down = down;
     f9_down = image_down;
     f10_down = constants_down;
+    f11_down = reprojection_down;
 }
 
 void destroy_swapchain(api::swapchain* swapchain, bool)
@@ -323,9 +336,11 @@ void capture_images(api::command_list* command)
         if (reinterpret_cast<uintptr_t>(resource.Get()) != capture.pixel_input.id) return;
         capture.image_output = target.id;
         capture.source_saved = trace_image::save(native, resource.Get(), capture.image_stamp, L"scene");
-        capture.depth_saved = trace_image::save(native, capture.scene_depth.Get(), capture.image_stamp, L"depth", true);
+        capture.depth_saved = trace_image::save(native, capture.scene_depth.Get(), capture.image_stamp,
+            capture.raw_depth_requested ? L"device-depth" : L"depth",
+            capture.raw_depth_requested ? trace_image::Mode::depth_bits : trace_image::Mode::depth_preview);
         capture.scene_depth.Reset();
-        capture.output_pending = capture.source_saved;
+        capture.output_pending = capture.source_saved && !capture.raw_depth_requested;
     }
 }
 
