@@ -48,6 +48,7 @@ inline unsigned log_vertex(ID3D11DeviceContext* context, uint64_t shader, unsign
         if (available <= first_row || (camera_only && available < 39)) continue;
         const UINT row_count = std::min(camera_only ? 16u : (slot == 0 ? primary_rows : other_rows),
                                         available - first_row);
+        const auto usage = static_cast<unsigned>(desc.Usage);
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -73,8 +74,8 @@ inline unsigned log_vertex(ID3D11DeviceContext* context, uint64_t shader, unsign
         }
         ++read_slots;
 
-        std::snprintf(line, sizeof(line), "VS constants [draw=%u shader=%llx slot=%u first=%u rows=%u available=%u]",
-                      draw, static_cast<unsigned long long>(shader), slot, offsets[slot] + first_row, row_count, available);
+        std::snprintf(line, sizeof(line), "VS constants [draw=%u shader=%llx slot=%u first=%u rows=%u available=%u usage=%u]",
+                      draw, static_cast<unsigned long long>(shader), slot, offsets[slot] + first_row, row_count, available, usage);
         reshade::log::message(reshade::log::level::info, line);
         for (UINT row = 0; row < row_count; ++row) {
             const auto& v = values[row];

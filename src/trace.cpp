@@ -2,6 +2,7 @@
 
 #include "trace_image.hpp"
 #include "trace_constants.hpp"
+#include "trace_shader.hpp"
 
 #include <array>
 #include <atomic>
@@ -84,6 +85,7 @@ struct Capture {
     bool depth_saved{};
     bool output_saved{};
     bool constants_requested{};
+    bool shader_assembly_requested{};
     bool raw_depth_requested{};
     unsigned burst_frame{};
     trace_motion::Camera camera;
@@ -222,6 +224,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     const bool constants_requested = (constants_down && !f10_down) || reprojection_requested;
     if (((down && !f8_down) || image_requested || constants_requested) && !capture.swapchain) {
         capture.constants_requested = constants_requested;
+        capture.shader_assembly_requested = constants_down && !f10_down && !reprojection_requested;
         capture.raw_depth_requested = reprojection_requested;
         capture.burst_frame = follow_burst ? 2u : (start_burst ? 1u : 0u);
         capture.previous_camera = follow_burst ? capture.camera : trace_motion::Camera{};
@@ -404,6 +407,8 @@ void capture_constants(api::command_list* command)
         ++capture.constant_samples;
         auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
         capture.constant_slots += trace_constants::log_vertex(native, sample.shader, sample.last_draw);
+        if (capture.shader_assembly_requested && sample.count == 1)
+            trace_shader::log_disassembly(native, sample.shader);
         return;
     }
 }
@@ -494,6 +499,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         reshade::register_event<Event::destroy_swapchain>(destroy_swapchain);
         reshade::register_event<Event::bind_render_targets_and_depth_stencil>(targets);
         reshade::register_event<Event::bind_viewports>(viewports);
+        reshade::register_event<Event::init_pipeline>(trace_shader::remember);
         reshade::register_event<Event::bind_pipeline>(pipeline);
         reshade::register_event<Event::push_descriptors>(descriptors);
         reshade::register_event<Event::draw>(draw);

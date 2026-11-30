@@ -176,7 +176,7 @@ Press **Win+R**, type `%TEMP%`, and press **Enter**. Sort by **Date modified** a
 
 To help identify which shader values describe the camera, stand still and press **F10** once with the game window focused. Let the frame finish. Tilt the camera upward slightly without walking or zooming, then stop moving it and press **F10** again. The add-on captures one frame per key press. Either capture can briefly pause the game. Share the single `ReShade.log` containing both captures. Search for `FFXI constants end` and check that each capture reports a nonzero `readable_slots` count.
 
-F10 records up to two separated scene draws per vertex shader, eight shaders per capture, and up to 128 rows from constant-buffer slot 0 and 32 rows each from slots 1–3. This is an input diagnostic. Identifying the actual projection and separating it from object transforms requires comparing the resulting values.
+F10 records up to two separated scene draws per vertex shader, eight shaders per capture, and up to 128 rows from constant-buffer slot 0 and 32 rows each from slots 1–3. F10 also logs the disassembly of sampled D3D11 vertex shaders when bytecode is available. For projection-jitter investigation, a single stationary F10 capture is enough to look for `FFXI VS assembly begin` blocks in `ReShade.log` and check which constants contribute to clip position.
 
 ### Capture two views for camera reprojection with F12
 
