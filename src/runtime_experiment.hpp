@@ -32,14 +32,21 @@ public:
         sequence_ = phase_ = 0;
         reset_ = true;
         missed_frames_ = 0;
+        slow_frames_ = 0;
+        timing_ = {};
         previous_ = {};
     }
 
     void begin_frame() { attempted = rendered = false; }
-    void reset_history() { reset_ = true; }
-    void missing_frame()
+    void reset_history()
     {
         reset_ = true;
+        slow_frames_ = 0;
+        timing_ = {};
+    }
+    void missing_frame()
+    {
+        reset_history();
         if (ready() && ++missed_frames_ >= 2)
             stop("Experimental FSR disabled: the scene scaling draw was not found", true);
     }
@@ -100,6 +107,13 @@ public:
             }
 
             const auto elapsed = std::chrono::duration<float, std::milli>(now - last_frame_).count();
+            const bool measure = sequence_ != 0 && !reset_;
+            slow_frames_ = measure && elapsed >= 100.f ? slow_frames_ + 1 : 0;
+            if (slow_frames_ == 3) {
+                log_timing();
+                stop("Experimental FSR disabled: three consecutive frame intervals reached 100 ms", true);
+                return nullptr;
+            }
             const bool cut = reset_ || !previous_.valid() || elapsed > 100.f ||
                              camera.projection != previous_.projection ||
                              camera.viewport != previous_.viewport || is_cut(camera, previous_);
@@ -112,8 +126,17 @@ public:
             const FrameRequest frame{sequence_ + 1, cut ? 1u : 0u,
                                      cut ? 16.67f : std::clamp(elapsed, 1.f, 100.f),
                                      near_plane, far_plane, fov, phase_};
+            const auto submitted = clock::now();
             session_->render(context, frame);
+            const auto returned = clock::now();
             auto* result = guides_->encode(context);
+            if (measure && timing_.samples < 8) {
+                timing_.period += elapsed;
+                timing_.prepare += milliseconds(submitted - now);
+                timing_.handoff += milliseconds(returned - submitted);
+                timing_.encode += milliseconds(clock::now() - returned);
+                if (++timing_.samples == 8) log_timing();
+            }
             sequence_ = frame.sequence;
             phase_ = session_->advance(phase_);
             previous_ = camera;
@@ -134,6 +157,23 @@ public:
     bool attempted{}, rendered{};
 
 private:
+    static float milliseconds(std::chrono::steady_clock::duration value)
+    {
+        return std::chrono::duration<float, std::milli>(value).count();
+    }
+
+    void log_timing() const
+    {
+        if (!timing_.samples) return;
+        const auto samples = static_cast<float>(timing_.samples);
+        char line[225];
+        std::snprintf(line, sizeof(line),
+                      "Experimental FSR timings (%ux%u, %u frames, averages in ms): interval=%.1f prepare=%.1f GPU handoff=%.1f encode=%.1f",
+                      extent_.width, extent_.height, timing_.samples, timing_.period / samples, timing_.prepare / samples,
+                      timing_.handoff / samples, timing_.encode / samples);
+        reshade::log::message(reshade::log::level::info, line);
+    }
+
     static bool is_cut(const trace_motion::Camera& current, const trace_motion::Camera& previous)
     {
         std::array<trace_motion::Float4, 3> relative{};
@@ -149,7 +189,11 @@ private:
     trace_motion::Camera previous_{};
     std::chrono::steady_clock::time_point launch_time_{}, last_frame_{};
     uint32_t sequence_{}, phase_{};
-    unsigned missed_frames_{};
+    unsigned missed_frames_{}, slow_frames_{};
+    struct Timings {
+        unsigned samples{};
+        float period{}, prepare{}, handoff{}, encode{};
+    } timing_;
     bool enabled_{};
     bool reset_ = true;
 };

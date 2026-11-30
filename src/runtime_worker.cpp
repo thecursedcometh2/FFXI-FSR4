@@ -98,8 +98,6 @@ public:
     void render(const FrameRequest& request)
     {
         if (!valid_request(request, completed_, jitter_count_)) throw std::runtime_error("Invalid or out-of-order frame");
-        wait_gpu(fence_.Get(), input_ticket(request.sequence));
-
         commands_.begin();
         auto* list = commands_.list.Get();
         for (size_t i = color; i <= motion; ++i)
@@ -117,6 +115,9 @@ public:
         list->CopyResource(resources_[output].Get(), result_.Get());
         transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         transition(list, result_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        // Record while D3D11 is still producing the inputs. Queue the GPU
+        // dependency immediately before submitting commands that read them.
+        check_hr(commands_.queue->Wait(fence_.Get(), input_ticket(request.sequence)), "Queue D3D11 input dependency");
         commands_.execute();
 
         const auto ticket = output_ticket(request.sequence);

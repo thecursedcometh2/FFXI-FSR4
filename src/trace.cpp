@@ -464,13 +464,10 @@ void capture_constants(api::command_list* command)
 
 void draw_marker(api::command_list* command)
 {
-    if (!recording(command)) return;
-    std::scoped_lock guard(lock);
-    if (!recording(command)) return;
+    if (capture.experiment_frame) return;
     if (capture.image_stamp && (!capture.image_output || capture.output_pending))
         capture_images(command);
     if (capture.constants_requested) capture_constants(command);
-    if (capture.experiment_frame) return;
     if (capture.count && capture.omitted == 0) {
         auto& last = capture.entries[capture.count - 1];
         if (last.kind == Kind::draw && last.vertex_shader == capture.vertex_shader &&
@@ -495,7 +492,9 @@ bool draw_jittered(api::command_list* command, Draw&& issue)
 {
     if (!recording(command)) return false;
     std::scoped_lock guard(lock);
-    if (!recording(command) || !capture.scene_target.id) return false;
+    if (!recording(command)) return false;
+    draw_marker(command);
+    if (!capture.scene_target.id) return false;
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
     const auto& target = capture.current_target;
     if (capture.experiment_frame && experiment.enabled() && !experiment.attempted &&
@@ -527,7 +526,6 @@ bool draw_jittered(api::command_list* command, Draw&& issue)
 
 bool draw(api::command_list* command, uint32_t count, uint32_t instances, uint32_t first, uint32_t first_instance)
 {
-    draw_marker(command);
     return draw_jittered(command, [&](ID3D11DeviceContext* context) {
         if (instances == 1 && first_instance == 0) context->Draw(count, first);
         else context->DrawInstanced(count, instances, first, first_instance);
@@ -537,7 +535,6 @@ bool draw(api::command_list* command, uint32_t count, uint32_t instances, uint32
 bool draw_indexed(api::command_list* command, uint32_t count, uint32_t instances, uint32_t first,
                   int32_t base, uint32_t first_instance)
 {
-    draw_marker(command);
     return draw_jittered(command, [&](ID3D11DeviceContext* context) {
         if (instances == 1 && first_instance == 0) context->DrawIndexed(count, first, base);
         else context->DrawIndexedInstanced(count, instances, first, base, first_instance);

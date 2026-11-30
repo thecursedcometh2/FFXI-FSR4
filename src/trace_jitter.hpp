@@ -11,6 +11,7 @@ namespace trace_jitter {
 
 inline constexpr float offset_x = 0.75f;
 inline constexpr float offset_y = -0.75f;
+inline constexpr GUID perspective_key{0x1163fdf4, 0x30bf, 0x425c, {0xbb, 0x5c, 0x28, 0xbb, 0x29, 0xdc, 0xad, 0x57}};
 
 class Probe {
 public:
@@ -178,6 +179,14 @@ private:
             if (shader.id) continue;
             shader.id = id;
             try {
+                Microsoft::WRL::ComPtr<ID3D11VertexShader> current;
+                context->VSGetShader(&current, nullptr, nullptr);
+                if (reinterpret_cast<uintptr_t>(current.Get()) != id) return false;
+                UINT cached{}, size = sizeof(cached);
+                if (SUCCEEDED(current->GetPrivateData(perspective_key, &size, &cached)) && size == sizeof(cached)) {
+                    shader.perspective = cached != 0;
+                    return shader.perspective;
+                }
                 const auto code = trace_shader::disassemble(context, id);
                 if (!code) return false;
                 std::string_view text(static_cast<const char*>(code->GetBufferPointer()), code->GetBufferSize());
@@ -188,6 +197,8 @@ private:
                 };
                 shader.perspective = uses("dp4 o0.x,", "cb0[35]") && uses("dp4 o0.y,", "cb0[36]") &&
                                      uses("dp4 o0.z,", "cb0[37]") && uses("dp4 o0.w,", "cb0[38]");
+                cached = shader.perspective ? 1u : 0u;
+                current->SetPrivateData(perspective_key, sizeof(cached), &cached);
             } catch (...) {
                 return false;
             }

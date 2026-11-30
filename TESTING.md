@@ -85,7 +85,7 @@ Using the offline test above, 99.38% of valid overlapping samples agreed with th
 
 ## First in-game Native AA test
 
-Follow the [in-game install instructions](BUILDING.md#try-in-game-native-aa). Keep the tested launcher, dimensions and dgVoodoo2 settings for the first run. With the experiment enabled, record the effective provider and whether the first-frame message appears. Compare a still view and a slow camera pan with the experiment off and on. Note any blank frames, color shifts, trails or stalls. Save `ReShade.log`, including any disable message. Repeat with explicit providers after the first test succeeds.
+Follow the [in-game install instructions](BUILDING.md#try-in-game-native-aa). Keep the tested launcher, dimensions and dgVoodoo2 settings for the first run. With the experiment enabled, record the effective provider and whether the first-frame message appears. Compare a still view and a slow camera pan with the experiment off and on. Note any blank frames, color shifts, trails or stalls. Save `ReShade.log`, including the frame timing summary and any disable message. The timing summary reports the interval between scene scaling draws and wall-clock time in guide preparation, GPU handoff and output encoding. After three consecutive intervals of 100 ms or longer, the experiment switches itself off. Repeat with explicit providers after the first test succeeds.
 
 ## FFXI capture and acceptance gates
 
