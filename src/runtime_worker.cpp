@@ -85,6 +85,7 @@ public:
             if (!valid_native_frame({0, 0, extent_, extent_, jitter_[i], 16.f, true}))
                 throw std::runtime_error("Invalid AMD jitter sample");
         }
+        warm_up();
         channel.jitter_count = jitter_count_;
         channel.jitter = jitter_;
         channel.effective = fsr_.effective() == Backend::fsr4 ? BackendChoice::fsr4 : BackendChoice::fsr31;
@@ -126,6 +127,39 @@ public:
     }
 
 private:
+    void warm_up()
+    {
+        // Exercise the provider with the actual game resolution and formats
+        // before the add-on begins jittering or waits for its first frame.
+        D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        ComPtr<ID3D12DescriptorHeap> views;
+        check_hr(device_->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&views)), "Create AMD warm-up descriptors");
+        auto view = views->GetCPUDescriptorHandleForHeapStart();
+        const auto stride = device_->GetDescriptorHandleIncrementSize(desc.Type);
+
+        commands_.begin();
+        auto* list = commands_.list.Get();
+        for (size_t i = color; i <= motion; ++i) {
+            auto* resource = resources_[i].Get();
+            device_->CreateRenderTargetView(resource, nullptr, view);
+            const float value[]{i == depth ? 1.f : 0.f, 0.f, 0.f, 1.f};
+            transition(list, resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            list->ClearRenderTargetView(view, value, 0, nullptr);
+            transition(list, resource, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            view.ptr += stride;
+        }
+        const Frame frame{0, 0, extent_, extent_, jitter_[0], 16.67f, true};
+        fsr_.record(list, {resources_[color].Get(), resources_[depth].Get(), resources_[motion].Get(), result_.Get()},
+                    frame, .1f, 100.f, 1.f, 0.f);
+        for (size_t i = color; i <= motion; ++i)
+            transition(list, resources_[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_COMMON);
+        commands_.execute();
+        commands_.drain();
+        fsr_.completed(frame);
+    }
+
     uint64_t share(ID3D12DeviceChild* object, size_t index)
     {
         HANDLE handle{};

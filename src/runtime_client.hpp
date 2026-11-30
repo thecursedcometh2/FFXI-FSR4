@@ -139,7 +139,19 @@ public:
         channel_->operation = Operation::frame;
         in_flight_ = true;
         if (!SetEvent(request_.get())) throw std::runtime_error("Could not request a frame");
-        check_reply(wait_reply(120), Status::complete);
+        const DWORD budget_ms = frame.sequence == 1 ? 500 : 120;
+        const DWORD reply = wait_reply(budget_ms);
+        if (reply == WAIT_TIMEOUT) {
+            const auto completed = fence_->GetCompletedValue();
+            const auto* pending = completed == UINT64_MAX ? "device removed" :
+                                  completed < input_ticket(frame.sequence) ? "D3D11 input fence pending" :
+                                  completed < output_ticket(frame.sequence) ? "D3D12 output fence pending" :
+                                  "worker reply pending";
+            throw std::runtime_error("AMD frame " + std::to_string(frame.sequence) +
+                                     " exceeded " + std::to_string(budget_ms) + " ms (" + pending +
+                                     ", fence=" + std::to_string(completed) + ')');
+        }
+        check_reply(reply, Status::complete);
         if (channel_->completed_sequence != frame.sequence || fence_->GetCompletedValue() != output_ticket(frame.sequence))
             throw std::runtime_error("Runtime did not complete the requested GPU frame");
         in_flight_ = false;
@@ -154,7 +166,6 @@ private:
 
     void check_reply(DWORD result, Status expected)
     {
-        if (result == WAIT_TIMEOUT) throw std::runtime_error("AMD frame wait exceeded 120 ms");
         if (result != WAIT_OBJECT_0) throw std::runtime_error("AMD runtime helper exited or the event failed");
         if (channel_->status != expected)
             throw std::runtime_error(channel_->status == Status::failed ? channel_->error.data() : "Unexpected runtime response");
