@@ -38,10 +38,9 @@ Texture2D<float> device_depth : register(t0);
 RWTexture2D<float2> vectors : register(u0);
 cbuffer Motion : register(b0)
 {
-    float4 current_view[3];
     float4 current_projection;
     float4 current_viewport;
-    float4 previous_view[3];
+    float4 previous_from_current[3];
     float4 previous_projection;
     float4 previous_viewport;
     uint2 extent;
@@ -66,14 +65,10 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float z = -current_projection.w / denominator;
     float3 view_pos = float3(ndc * (-z) / current_projection.xy, z);
-    float3 translated = view_pos - float3(current_view[0].w, current_view[1].w, current_view[2].w);
-    float3 world = translated.x * current_view[0].xyz +
-                   translated.y * current_view[1].xyz +
-                   translated.z * current_view[2].xyz;
-    float4 homogeneous = float4(world, 1.0);
-    float3 previous = float3(dot(previous_view[0], homogeneous),
-                             dot(previous_view[1], homogeneous),
-                             dot(previous_view[2], homogeneous));
+    float4 homogeneous = float4(view_pos, 1.0);
+    float3 previous = float3(dot(previous_from_current[0], homogeneous),
+                             dot(previous_from_current[1], homogeneous),
+                             dot(previous_from_current[2], homogeneous));
     if (previous.z >= 0.0)
     {
         vectors[tid.xy] = float2(invalid, invalid);
@@ -87,15 +82,50 @@ void main(uint3 tid : SV_DispatchThreadID)
 )hlsl";
 
 struct Inputs {
-    Camera current;
-    Camera previous;
+    Float4 current_projection;
+    Float4 current_viewport;
+    std::array<Float4, 3> previous_from_current;
+    Float4 previous_projection;
+    Float4 previous_viewport;
     UINT width;
     UINT height;
     UINT grid_width;
     UINT grid_height;
 };
 static_assert(sizeof(Camera) == 80);
-static_assert(sizeof(Inputs) == 176);
+static_assert(sizeof(Inputs) == 128);
+
+// Compose the relative view in double precision to avoid subtracting two
+// large world-space translations in the shader.
+inline bool relative_view(const Camera& current, const Camera& previous, std::array<Float4, 3>& relative)
+{
+    std::array<std::array<double, 3>, 3> cofactor_columns{};
+    for (size_t c = 0; c < 3; ++c) {
+        const auto& a = current.view[(c + 1) % 3];
+        const auto& b = current.view[(c + 2) % 3];
+        for (size_t i = 0; i < 3; ++i) {
+            const size_t j = (i + 1) % 3;
+            const size_t k = (i + 2) % 3;
+            cofactor_columns[c][i] = double(a[j]) * b[k] - double(a[k]) * b[j];
+        }
+    }
+    double determinant = 0.0;
+    for (size_t i = 0; i < 3; ++i) determinant += current.view[0][i] * cofactor_columns[0][i];
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-6) return false;
+
+    for (size_t r = 0; r < 3; ++r) {
+        double offset = previous.view[r][3];
+        for (size_t c = 0; c < 3; ++c) {
+            double coefficient = 0.0;
+            for (size_t i = 0; i < 3; ++i) coefficient += previous.view[r][i] * cofactor_columns[c][i];
+            coefficient /= determinant;
+            relative[r][c] = static_cast<float>(coefficient);
+            offset -= coefficient * current.view[c][3];
+        }
+        relative[r][3] = static_cast<float>(offset);
+    }
+    return true;
+}
 
 // Run on a deferred context and restore the game's immediate-context state.
 // The capture is a one-shot readback for comparison with the offline result.
@@ -113,9 +143,10 @@ inline const char* save(ID3D11DeviceContext* context, ID3D11Resource* depth,
             desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || desc.MipLevels != 1) return "unsupported depth format";
 
         const UINT divisor = std::max(768u, std::max(desc.Width, desc.Height));
-        const Inputs inputs{current, previous, desc.Width, desc.Height,
-                            std::max(1u, desc.Width * 768u / divisor),
-                            std::max(1u, desc.Height * 768u / divisor)};
+        Inputs inputs{current.projection, current.viewport, {}, previous.projection, previous.viewport,
+                      desc.Width, desc.Height, std::max(1u, desc.Width * 768u / divisor),
+                      std::max(1u, desc.Height * 768u / divisor)};
+        if (!relative_view(current, previous, inputs.previous_from_current)) return "invalid relative camera transform";
 
         ComPtr<ID3D11Device> device;
         context->GetDevice(&device);
