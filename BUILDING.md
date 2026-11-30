@@ -172,6 +172,12 @@ If RenderDoc cannot follow your launcher into FFXI, the updated ReShade diagnost
 
 Press **Win+R**, type `%TEMP%`, and press **Enter**. Sort by **Date modified** and look for the newest matching pair of `ffxi-trace-…-scene.bmp` and `ffxi-trace-…-scaled.bmp`. The first is the scene input before the detected scaling draw. The second is the intermediate output before the next draw on that target. The matching `ffxi-trace-…-depth.bmp` shows depth from the same scene draw as the scene image. It applies a display contrast curve to raw device depth and does not assume camera clipping planes. The images preserve their respective aspect ratios and are resized for sharing. If a file is missing, look for `FFXI image capture incomplete` or `FFXI depth preview unavailable` in `ReShade.log`.
 
+### Compare camera settings with F10
+
+To help identify which shader values describe the camera, stand still and press **F10** once with the game window focused. Let the frame finish. Tilt the camera upward slightly without walking or zooming, then stop moving it and press **F10** again. The add-on captures one frame per key press. Either capture can briefly pause the game. Share the single `ReShade.log` containing both captures. Search for `FFXI constants end` and check that each capture reports a nonzero `readable_slots` count.
+
+F10 records up to two separated scene draws per vertex shader, eight shaders per capture, and 32 rows from each of the first four bound constant-buffer slots. This is an input diagnostic. Identifying the actual projection and separating it from object transforms requires comparing the resulting values.
+
 ### 3. Uninstall
 
 Close FFXI and its launcher. Remove **`ffxi-pass-trace.addon32`** from the add-on folder, or restore your previous copy if you updated one. Launch the game normally. To remove the standalone tools too, delete the dedicated extracted folder or the source build's `out\stage` folder once you've saved any captures or settings you want to keep.

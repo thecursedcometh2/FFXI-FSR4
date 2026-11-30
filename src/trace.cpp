@@ -1,6 +1,7 @@
 #include <reshade.hpp>
 
 #include "trace_image.hpp"
+#include "trace_constants.hpp"
 
 #include <array>
 #include <atomic>
@@ -56,6 +57,12 @@ struct Entry {
     float clear_depth{};
 };
 
+struct ShaderSample {
+    uint64_t shader{};
+    unsigned last_draw{};
+    unsigned count{};
+};
+
 struct Capture {
     std::array<Entry, 8192> entries;
     size_t count{};
@@ -76,6 +83,11 @@ struct Capture {
     bool source_saved{};
     bool depth_saved{};
     bool output_saved{};
+    bool constants_requested{};
+    unsigned scene_draws{};
+    unsigned constant_samples{};
+    unsigned constant_slots{};
+    std::array<ShaderSample, 8> shader_samples{};
 };
 
 SRWLOCK capture_lock = SRWLOCK_INIT;
@@ -83,6 +95,7 @@ std::atomic<uint64_t> active_context{};
 Capture capture;
 bool f8_down{};
 bool f9_down{};
+bool f10_down{};
 
 struct Lock {
     void lock() { AcquireSRWLockExclusive(&capture_lock); }
@@ -173,13 +186,25 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
                                  capture.depth_saved ? "FFXI depth preview saved as the matching -depth.bmp"
                                                      : "FFXI depth preview unavailable: D24S8 readback or image write failed");
         }
+        if (capture.constants_requested) {
+            char message[144];
+            std::snprintf(message, sizeof(message), "FFXI constants end [samples=%u readable_slots=%u scene_draws=%u]",
+                          capture.constant_samples, capture.constant_slots, capture.scene_draws);
+            reshade::log::message(capture.constant_slots ? Level::info : Level::warning, message);
+        }
         finish_capture();
     }
     if (GetForegroundWindow() != swapchain->get_hwnd()) return;
     const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     const bool image_down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
     const bool image_requested = image_down && !f9_down;
-    if (((down && !f8_down) || image_requested) && !capture.swapchain) {
+    const bool constants_down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+    const bool constants_requested = constants_down && !f10_down;
+    if (((down && !f8_down) || image_requested || constants_requested) && !capture.swapchain) {
+        capture.constants_requested = constants_requested;
+        capture.scene_draws = capture.constant_samples = capture.constant_slots = 0;
+        capture.shader_samples.fill({});
+        if (constants_requested) reshade::log::message(Level::info, "FFXI constants begin");
         capture.current_target = capture.scene_target = capture.pixel_input = {};
         capture.image_stamp = image_requested ? GetTickCount64() : 0;
         capture.image_output = 0;
@@ -192,6 +217,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     }
     f8_down = down;
     f9_down = image_down;
+    f10_down = constants_down;
 }
 
 void destroy_swapchain(api::swapchain* swapchain, bool)
@@ -303,6 +329,27 @@ void capture_images(api::command_list* command)
     }
 }
 
+void capture_constants(api::command_list* command)
+{
+    if (!capture.scene_target.id || capture.current_target.id != capture.scene_target.id) return;
+    ++capture.scene_draws;
+    if (!capture.vertex_shader || capture.constant_samples == 16) return;
+
+    // Capture two separated draws per vertex shader so object-specific rows can
+    // be distinguished from rows that remain stable across the frame.
+    for (auto& sample : capture.shader_samples) {
+        if (sample.shader && sample.shader != capture.vertex_shader) continue;
+        if (sample.count == 2 || (sample.count && capture.scene_draws - sample.last_draw < 16)) return;
+        sample.shader = capture.vertex_shader;
+        sample.last_draw = capture.scene_draws;
+        ++sample.count;
+        ++capture.constant_samples;
+        auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
+        capture.constant_slots += trace_constants::log_vertex(native, sample.shader, sample.last_draw);
+        return;
+    }
+}
+
 void draw_marker(api::command_list* command)
 {
     if (!recording(command)) return;
@@ -310,6 +357,7 @@ void draw_marker(api::command_list* command)
     if (!recording(command)) return;
     if (capture.image_stamp && (!capture.image_output || capture.output_pending))
         capture_images(command);
+    if (capture.constants_requested) capture_constants(command);
     if (capture.count && capture.omitted == 0) {
         auto& last = capture.entries[capture.count - 1];
         if (last.kind == Kind::draw && last.vertex_shader == capture.vertex_shader &&

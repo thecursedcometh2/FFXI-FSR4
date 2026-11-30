@@ -47,7 +47,9 @@ These previews verify the sampled color at the boundary in this setup.
 
 ReShade Generic Depth automatically picked the 2560×1440 depth target and DisplayDepth was black. Selecting the 4096×4096 D24S8 entry produced a usable DisplayDepth image. In a stationary color/depth pair, the character, nearest tower, scaffolding and cliff silhouettes align visually. The grayscale view shows nearby geometry darker and the distant cliffs and sky lighter. The nameplate is also visible in the diagnostic, so world-space labels still need consideration when integrating the temporal guides.
 
-This verifies visible alignment in one stationary frame. The next integration checks are direct depth sampling at the scene-scaling draw, raw depth interpretation, projection jitter and camera/object motion vectors.
+A matching F9 export also succeeded at the scene-scaling draw with DisplayDepth off. The 1536×1536 scene and depth previews show aligned silhouettes at the character, shrub, scaffolding and tower. The nameplate and icon are visible in the exported D24S8 depth, so the label writes depth in this scene. The 1536×864 scaled preview confirms the same composition after the scale draw. Preview dimensions are reduced for sharing. The depth BMP applies a contrast curve to device depth.
+
+The direct readback and visual alignment are verified for this stationary frame. Projection reconstruction, projection jitter, and camera/object motion vectors remain unverified.
 
 ## FFXI capture and acceptance gates
 
