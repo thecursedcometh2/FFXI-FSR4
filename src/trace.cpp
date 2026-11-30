@@ -1,5 +1,7 @@
 #include <reshade.hpp>
 
+#include "trace_image.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -64,12 +66,21 @@ struct Capture {
     uint64_t blend{};
     uint64_t depth_state{};
     Surface initial_backbuffer;
+    Surface current_target;
+    Surface scene_target;
+    Surface pixel_input;
+    uint64_t image_stamp{};
+    uint64_t image_output{};
+    bool output_pending{};
+    bool source_saved{};
+    bool output_saved{};
 };
 
 SRWLOCK capture_lock = SRWLOCK_INIT;
 std::atomic<uint64_t> active_context{};
 Capture capture;
 bool f8_down{};
+bool f9_down{};
 
 struct Lock {
     void lock() { AcquireSRWLockExclusive(&capture_lock); }
@@ -145,11 +156,28 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     if (capture.swapchain == swapchain) {
         active_context.store(0, std::memory_order_relaxed);
         capture.swapchain = nullptr;
+        if (capture.image_stamp) {
+            if (capture.source_saved && capture.output_saved) {
+                char message[140];
+                std::snprintf(message, sizeof(message),
+                              "FFXI images saved in %%TEMP%% as ffxi-trace-%lu-%llu-scene.bmp and -scaled.bmp",
+                              GetCurrentProcessId(), static_cast<U64>(capture.image_stamp));
+                reshade::log::message(Level::info, message);
+            } else {
+                reshade::log::message(Level::warning, "FFXI image capture incomplete: scene scaling signature not found or image write failed");
+            }
+        }
         finish_capture();
     }
     if (GetForegroundWindow() != swapchain->get_hwnd()) return;
     const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
-    if (down && !f8_down && !capture.swapchain) {
+    const bool image_down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    const bool image_requested = image_down && !f9_down;
+    if (((down && !f8_down) || image_requested) && !capture.swapchain) {
+        capture.current_target = capture.scene_target = capture.pixel_input = {};
+        capture.image_stamp = image_requested ? GetTickCount64() : 0;
+        capture.image_output = 0;
+        capture.output_pending = capture.source_saved = capture.output_saved = false;
         capture.count = capture.omitted = 0;
         capture.vertex_shader = capture.pixel_shader = capture.blend = capture.depth_state = 0;
         capture.initial_backbuffer = surface(queue->get_device(), swapchain->get_current_back_buffer());
@@ -157,6 +185,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
         active_context.store(queue->get_native(), std::memory_order_relaxed);
     }
     f8_down = down;
+    f9_down = image_down;
 }
 
 void destroy_swapchain(api::swapchain* swapchain, bool)
@@ -179,6 +208,12 @@ void targets(api::command_list* command, uint32_t count, const api::resource_vie
     entry.target_count = count;
     entry.first = view_surface(device, count && rtvs ? rtvs[0] : api::resource_view{});
     entry.second = view_surface(device, depth);
+    capture.current_target = entry.first;
+    if (entry.first.width && entry.first.width == entry.second.width &&
+        entry.first.height == entry.second.height &&
+        (entry.first.width > capture.initial_backbuffer.width || entry.first.height > capture.initial_backbuffer.height)) {
+        capture.scene_target = entry.first;
+    }
     append(entry);
 }
 
@@ -214,6 +249,7 @@ void descriptors(api::command_list* command, api::shader_stage stages, api::pipe
     if (!recording(command)) return;
     const auto view = static_cast<const api::resource_view*>(update.descriptors)[0];
     const auto input = view_surface(command->get_device(), view);
+    capture.pixel_input = input;
     // Track slot-zero topology changes. Consecutive repetitions add no evidence.
     if (capture.count && capture.entries[capture.count - 1].kind == Kind::pixel_input &&
         capture.entries[capture.count - 1].first.id == input.id) return;
@@ -223,11 +259,33 @@ void descriptors(api::command_list* command, api::shader_stage stages, api::pipe
     append(entry);
 }
 
+void capture_images(api::command_list* command)
+{
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(static_cast<uintptr_t>(command->get_native()));
+    const auto& target = capture.current_target;
+    if (capture.output_pending) {
+        capture.output_pending = false;
+        capture.output_saved = target.id && target.id == capture.image_output &&
+                               trace_image::save(native, target.id, capture.image_stamp, L"scaled");
+        return;
+    }
+    if (!capture.image_output && target.id && target.id != capture.initial_backbuffer.id &&
+        target.width == capture.initial_backbuffer.width &&
+        target.height == capture.initial_backbuffer.height && capture.pixel_input.id &&
+        capture.pixel_input.id == capture.scene_target.id) {
+        capture.image_output = target.id;
+        capture.source_saved = trace_image::save(native, capture.pixel_input.id, capture.image_stamp, L"scene");
+        capture.output_pending = capture.source_saved;
+    }
+}
+
 void draw_marker(api::command_list* command)
 {
     if (!recording(command)) return;
     std::scoped_lock guard(lock);
     if (!recording(command)) return;
+    if (capture.image_stamp && (!capture.image_output || capture.output_pending))
+        capture_images(command);
     if (capture.count && capture.omitted == 0) {
         auto& last = capture.entries[capture.count - 1];
         if (last.kind == Kind::draw && last.vertex_shader == capture.vertex_shader &&

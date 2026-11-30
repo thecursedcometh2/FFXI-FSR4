@@ -166,6 +166,12 @@ Open the active `ReShade.log` in Notepad. Search for **Searching for add-ons** t
 4. Launch FFXI as usual and enter the game. Open ReShade's **Add-ons** tab and look for **FFXI Pass Trace**.
 5. Close the ReShade overlay, click the game window to focus it, and briefly press **F8**. Open `ReShade.log` and search for `FFXI trace begin` and `FFXI trace end`. The lines between those markers are the capture. See [Testing](TESTING.md) for the useful scenes to capture and the settings to note.
 
+### Capture the scene as images with F9
+
+If RenderDoc cannot follow your launcher into FFXI, the updated ReShade diagnostic can save two color previews. Start the game normally, stand still, open the FFXI main menu, and press **F9** once with the game focused. The game may pause briefly as the add-on reads back the textures.
+
+Press **Win+R**, type `%TEMP%`, and press **Enter**. Sort by **Date modified** and look for the newest matching pair of `ffxi-trace-…-scene.bmp` and `ffxi-trace-…-scaled.bmp`. The first is the scene input before the detected scaling draw. The second is the intermediate output before the next draw on that target. The images preserve their respective aspect ratios and are resized for sharing. If no pair appears, look for `FFXI image capture incomplete` in `ReShade.log`.
+
 ### 3. Uninstall
 
 Close FFXI and its launcher. Remove **`ffxi-pass-trace.addon32`** from the add-on folder, or restore your previous copy if you updated one. Launch the game normally. To remove the standalone tools too, delete the dedicated extracted folder or the source build's `out\stage` folder once you've saved any captures or settings you want to keep.

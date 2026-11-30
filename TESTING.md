@@ -8,7 +8,7 @@
 | Frame contract and history | Implemented, compiled and unit tested | Linux CTest checks equal extents, jitter/velocity signs, provider classification, invalid timing and history resets. |
 | FSR 3.1 / 4 Native AA probe | Implemented and x64 Windows cross-compiled | Pinned official API declarations, device provider queries, dispatch, and validation code are in place. Shader execution and GPU readback are unverified. |
 | x64/x86 GPU transport probe | Implemented and Windows cross-compiled | Inherited handles, LUID match, texture and fence checks, child exit and timeout detection, recovery, and test-pixel validation. No Windows GPU run. |
-| FFXI D3D11 pass trace | Loaded and captured one frame in FFXI | Two stationary captures registered the add-on and reached the same scene-to-output transition. Both exceeded the original trace capacity. |
+| FFXI D3D11 pass trace | Loaded and captured one frame in FFXI | Two stationary captures completed with zero omissions on the 8,192-entry build. Their trace records match through the scene scaling draw. |
 | Dependency and package scripts | Executed | PowerShell 7 fetched and verified pinned input files and both AMD DLLs, installed the DLL pair into a temporary probe directory, and assembled an archive that passed ZIP validation. |
 | Actual FFXI Native AA | Blocked | The first FFXI trace identifies a candidate scene-to-output draw. Confirm its texture contents, UI boundary, depth alignment, and temporal inputs before integrating FSR. |
 | Runtime IQ, stability and performance | Unverified | Cloud execution is Linux without Windows D3D, a GPU device, or FFXI. |
@@ -25,15 +25,15 @@ GitHub Actions built both Windows targets with MSVC and packaged the validation 
 
 ## Same-session FFXI capture pair
 
-The replacement `ReShade.log` contains two frames from the same Ashita session. The add-on registered with 32-bit ReShade and Direct3D 11 feature level 11.0. Resource and shader handles are local to this session.
+The latest `ReShade.log` contains a menu-closed frame followed by a menu-open frame from the same Ashita session. Both finished with zero omissions (4,371 and 4,446 recorded events). Resource and shader handles are local to this session.
 
-| Log lines | Observation |
-| --- | --- |
-| 120–125 and 4218–4223 | Both frames have a 2560×1440 backbuffer. The scene color and depth views are both 4096×4096. |
-| 4214–4217 | The first capture binds the 4096×4096 scene as a pixel-shader input and binds the 2560×1440 intermediate as the output. The logger omits 1,180 events after this point. |
-| 8284–8315 | The second capture shows the same bindings, one draw at the 2560×1440 viewport, and subsequent draws sampling smaller textures. The logger omits the last 1,326 events. |
+| Menu closed lines | Menu open lines | Observation |
+| --- | --- | --- |
+| 121–4369 | 4494–8742 | Ignoring log prefixes, all 4,249 records match through the scaling draw. The source is the 4096×4096 scene target `13e1ef24` and the destination is the 2560×1440 intermediate `13f25424`. |
+| 4370–4484 | 8743–8932 | The draw sequences diverge after scaling and before the first presentation copy. Summing the logged draw groups gives 1,114 draws with the menu closed and 1,318 with it open. |
+| 4485–4491 | 8933–8939 | Identical final presentation records show the intermediate copied through a second 2560×1440 texture to the backbuffer, followed by one backbuffer draw. |
 
-The common transition remains the candidate scene scaling pass. The omitted events prevent a complete comparison of menu composition. The new 8,192-entry limit gives both captures room to finish. Repeat the pair from a stationary view with the menu closed and then open, and check that each trace ends with `omitted=0`. A frame debugger is still needed to confirm the scene texture contents and how the square viewport maps to the 16:9 output. Projection jitter and motion vectors remain unverified.
+The scene scaling draw is the candidate insertion point for FSR before menu composition. This comparison places the menu-dependent work after scaling for the tested setup. Use the [F9 image capture](BUILDING.md#capture-the-scene-as-images-with-f9) to inspect whether nameplates or other interface elements are present in the source and to compare it with the 16:9 intermediate. The image path is Windows cross-compiled and still needs its first in-game run. Projection jitter and motion vectors remain unverified.
 
 ## FFXI capture and acceptance gates
 
