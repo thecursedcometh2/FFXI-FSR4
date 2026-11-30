@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime_client.hpp"
+#include "runtime_gpu_profile.hpp"
 #include "trace_motion.hpp"
 
 #include <cstdio>
@@ -116,7 +117,7 @@ public:
 
     void prepare(ID3D11DeviceContext* immediate, const Session& session,
                  ID3D11ShaderResourceView* scene, ID3D11Resource* depth, const trace_motion::Camera& camera,
-                 const trace_motion::Camera& previous, Vec2 jitter)
+                 const trace_motion::Camera& previous, Vec2 jitter, const GuideProfile& profile)
     {
         D3D11_SHADER_RESOURCE_VIEW_DESC scene_desc{};
         scene->GetDesc(&scene_desc);
@@ -176,6 +177,7 @@ public:
         dispatch();
         std::array<ID3D11UnorderedAccessView*, 3> unbound{};
         commands_->CSSetUnorderedAccessViews(0, 3, unbound.data(), nullptr);
+        profile.mark(commands_.Get(), GuideProfile::copies_start);
         for (size_t i = color; i <= motion; ++i)
             commands_->CopyResource(session.texture(static_cast<Texture>(i)), local_[i].Get());
         execute(immediate);

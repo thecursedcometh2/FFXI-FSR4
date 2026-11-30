@@ -10,9 +10,15 @@
 namespace ffxi::runtime {
 
 constexpr uint32_t signature = 0x31525846u; // FXR1
-constexpr uint32_t version = 2;
+constexpr uint32_t version = 3;
 constexpr uint32_t max_extent = 4096;
 constexpr uint32_t max_jitter_phases = 64;
+constexpr uint32_t last_profile_frame = 25;
+
+constexpr bool profile_frame(uint32_t sequence)
+{
+    return sequence > 1 && sequence <= last_profile_frame;
+}
 
 enum class BackendChoice : uint32_t { automatic, fsr31, fsr4 };
 enum class Status : uint32_t { starting, ready, submitted, failed };
@@ -26,6 +32,12 @@ struct FrameRequest {
     float far_plane{};
     float vertical_fov{};
     uint32_t jitter_phase{};
+};
+
+struct WorkerTiming {
+    uint32_t sequence{};
+    float dispatch_ms{};
+    float copy_ms{};
 };
 
 // Private inherited mapping. Each side publishes data before signalling its
@@ -46,12 +58,14 @@ struct alignas(8) Channel {
     FrameRequest request{};
     std::array<Vec2, max_jitter_phases> jitter{};
     std::array<char, 256> error{};
+    WorkerTiming timing{};
 };
 
 static_assert(sizeof(FrameRequest) == 28);
 static_assert(offsetof(Channel, texture_handles) == 48);
 static_assert(offsetof(Channel, request) == 88);
-static_assert(sizeof(Channel) == 888);
+static_assert(offsetof(Channel, timing) == 884);
+static_assert(sizeof(Channel) == 896);
 static_assert(std::is_trivially_copyable_v<Channel>);
 
 constexpr bool supported_extent(Extent extent)

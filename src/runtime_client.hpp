@@ -128,7 +128,7 @@ public:
         return fence_reached(fence_->GetCompletedValue(), output_ticket(sequence));
     }
 
-    void render(ID3D11DeviceContext* context, const FrameRequest& frame)
+    WorkerTiming render(ID3D11DeviceContext* context, const FrameRequest& frame)
     {
         Microsoft::WRL::ComPtr<ID3D11DeviceContext4> fenced;
         if (FAILED(context->QueryInterface(IID_PPV_ARGS(&fenced))) ||
@@ -155,6 +155,9 @@ public:
         // Order the following encode and scale draw on the D3D11 queue.
         if (FAILED(fenced->Wait(fence_.Get(), ticket)))
             throw std::runtime_error("Could not queue the wait for the FSR output");
+        // The worker publishes the retired frame's sample before acknowledging
+        // this request, then leaves it alone until the next acknowledgement.
+        return channel_->timing;
     }
 
 private:

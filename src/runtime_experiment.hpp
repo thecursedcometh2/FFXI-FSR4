@@ -23,7 +23,9 @@ public:
 
     void stop(const char* message, bool warning = false) noexcept
     {
+        if (profile_ && (profile_->samples || worker_samples_)) log_gpu_timing();
         if (enabled_) reshade::log::message(warning ? reshade::log::level::warning : reshade::log::level::info, message);
+        profile_.reset();
         guides_.reset();
         session_.reset();
         enabled_ = false;
@@ -35,6 +37,9 @@ public:
         missed_frames_ = 0;
         slow_frames_ = 0;
         timing_ = {};
+        worker_samples_ = 0;
+        dispatch_ms_ = copy_ms_ = 0;
+        gpu_timing_logged_ = false;
         previous_ = {};
     }
 
@@ -92,6 +97,7 @@ public:
                     return nullptr;
                 }
                 guides_ = std::make_unique<Guides>(device.Get(), *session_, extent_);
+                profile_ = std::make_unique<GuideProfile>(device.Get());
                 reshade::log::message(reshade::log::level::info,
                     session_->backend() == BackendChoice::fsr4 ? "Experimental FSR 4 Native AA ready"
                                                               : "Experimental FSR 3.1 Native AA ready");
@@ -123,18 +129,32 @@ public:
                              camera.projection != previous_.projection ||
                              camera.viewport != previous_.viewport || is_cut(camera, previous_);
             const auto& prior = cut ? camera : previous_;
-            guides_->prepare(context, *session_, source, depth, camera, prior, jitter());
+            const auto next = sequence_ + 1;
+            const bool gpu_queries_pending = !gpu_timing_logged_ && profile_->collect(context);
+            profile_->begin(context, next);
+            guides_->prepare(context, *session_, source, depth, camera, prior, jitter(), *profile_);
+            profile_->mark(context, GuideProfile::prepare_end);
             const float a = camera.projection[2], b = camera.projection[3];
             const float near_plane = b / a;
             const float far_plane = b / (a + 1.f);
             const float fov = 2.f * std::atan(1.f / camera.projection[1]);
-            const FrameRequest frame{sequence_ + 1, cut ? 1u : 0u,
+            const FrameRequest frame{next, cut ? 1u : 0u,
                                      cut ? 16.67f : std::clamp(elapsed, 1.f, 100.f),
                                      near_plane, far_plane, fov, phase_};
             const auto submitted = clock::now();
-            session_->render(context, frame);
+            const auto worker_timing = session_->render(context, frame);
             const auto returned = clock::now();
+            profile_->mark(context, GuideProfile::encode_start);
             auto* result = guides_->encode(context);
+            profile_->mark(context, GuideProfile::encode_end);
+            profile_->finish(context, true);
+            if (profile_frame(worker_timing.sequence) && worker_timing.sequence == sequence_) {
+                ++worker_samples_;
+                dispatch_ms_ += worker_timing.dispatch_ms;
+                copy_ms_ += worker_timing.copy_ms;
+            }
+            if (next > last_profile_frame && (!gpu_queries_pending || next > last_profile_frame + 8))
+                log_gpu_timing();
             if (measure && timing_.samples < 8) {
                 timing_.period += elapsed;
                 timing_.prepare += milliseconds(submitted - now);
@@ -152,6 +172,7 @@ public:
                 reshade::log::message(reshade::log::level::info, "Experimental FSR queued its first in-game Native AA frame");
             return result;
         } catch (const std::exception& error) {
+            if (profile_) profile_->finish(context, false);
             char line[300];
             std::snprintf(line, sizeof(line), "Experimental FSR disabled: %s", error.what());
             stop(line, true);
@@ -162,6 +183,21 @@ public:
     bool attempted{}, rendered{};
 
 private:
+    void log_gpu_timing() noexcept
+    {
+        if (gpu_timing_logged_) return;
+        gpu_timing_logged_ = true;
+        const auto guides = double(std::max(1u, profile_->samples));
+        const auto worker = double(std::max(1u, worker_samples_));
+        char line[300];
+        std::snprintf(line, sizeof(line),
+                      "Experimental FSR GPU timings (%ux%u, averages in ms): D3D11 samples=%u guide prep=%.3f input copies=%.3f encode=%.3f; D3D12 samples=%u FSR dispatch=%.3f output copy=%.3f",
+                      extent_.width, extent_.height, profile_->samples, profile_->prepare_ms / guides,
+                      profile_->copies_ms / guides, profile_->encode_ms / guides,
+                      worker_samples_, dispatch_ms_ / worker, copy_ms_ / worker);
+        reshade::log::message(reshade::log::level::info, line);
+    }
+
     static float milliseconds(std::chrono::steady_clock::duration value)
     {
         return std::chrono::duration<float, std::milli>(value).count();
@@ -190,6 +226,7 @@ private:
 
     std::unique_ptr<Session> session_;
     std::unique_ptr<Guides> guides_;
+    std::unique_ptr<GuideProfile> profile_;
     Extent extent_{};
     trace_motion::Camera previous_{};
     std::chrono::steady_clock::time_point launch_time_{}, last_frame_{};
@@ -201,6 +238,9 @@ private:
     } timing_;
     bool enabled_{};
     bool first_completed_{};
+    bool gpu_timing_logged_{};
+    unsigned worker_samples_{};
+    double dispatch_ms_{}, copy_ms_{};
     bool reset_ = true;
 };
 

@@ -73,6 +73,7 @@ public:
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         check_hr(device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence_)), "Create shared frame fence");
         if (!completed_event_.get()) throw std::runtime_error("Could not create the GPU completion event");
+        setup_timestamps();
     }
 
     void publish(Channel& channel)
@@ -101,6 +102,8 @@ public:
         if (!valid_request(request, completed_, jitter_count_)) throw std::runtime_error("Invalid or out-of-order frame");
         commands_.begin();
         auto* list = commands_.list.Get();
+        const bool profile = timestamps_ && profile_frame(request.sequence);
+        if (profile) list->EndQuery(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
         for (size_t i = color; i <= motion; ++i)
             transition(list, resources_[i].Get(), D3D12_RESOURCE_STATE_COMMON,
                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -111,11 +114,16 @@ public:
         for (size_t i = color; i <= motion; ++i)
             transition(list, resources_[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                        D3D12_RESOURCE_STATE_COMMON);
+        if (profile) list->EndQuery(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
         transition(list, result_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         list->CopyResource(resources_[output].Get(), result_.Get());
         transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         transition(list, result_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (profile) {
+            list->EndQuery(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
+            list->ResolveQueryData(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, timing_buffer_.Get(), 0);
+        }
         const auto ticket = output_ticket(request.sequence);
         check_hr(fence_->SetEventOnCompletion(ticket, completed_event_.get()), "Register frame completion");
         // Record while D3D11 is still producing the inputs. Queue the GPU
@@ -127,7 +135,7 @@ public:
         return frame;
     }
 
-    void retire(const Frame& frame, HANDLE client)
+    WorkerTiming retire(const Frame& frame, HANDLE client)
     {
         // Once acknowledged, keep the signal alive even when the add-on
         // requests shutdown. Only a dead game can abandon the dependency.
@@ -137,9 +145,39 @@ public:
             ExitProcess(2);
         fsr_.completed(frame);
         completed_ = static_cast<uint32_t>(frame.sequence);
+        if (!timestamps_ || !profile_frame(completed_)) return {};
+
+        const D3D12_RANGE read{0, 3 * sizeof(uint64_t)};
+        void* data{};
+        if (FAILED(timing_buffer_->Map(0, &read, &data))) return {};
+        const auto* ticks = static_cast<const uint64_t*>(data);
+        WorkerTiming timing{};
+        if (ticks[0] <= ticks[1] && ticks[1] <= ticks[2])
+            timing = {completed_, gpu_ms(ticks[1] - ticks[0]), gpu_ms(ticks[2] - ticks[1])};
+        const D3D12_RANGE written{0, 0};
+        timing_buffer_->Unmap(0, &written);
+        return timing;
     }
 
 private:
+    float gpu_ms(uint64_t ticks) const { return static_cast<float>(1000.0 * double(ticks) / double(frequency_)); }
+
+    void setup_timestamps()
+    {
+        if (FAILED(commands_.queue->GetTimestampFrequency(&frequency_)) || !frequency_) return;
+        const D3D12_QUERY_HEAP_DESC query{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 3, 0};
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = 3 * sizeof(uint64_t);
+        desc.Height = desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                    nullptr, IID_PPV_ARGS(&timing_buffer_)))) return;
+        if (FAILED(device_->CreateQueryHeap(&query, IID_PPV_ARGS(&timestamps_)))) timing_buffer_.Reset();
+    }
+
     void warm_up()
     {
         // Exercise the provider with the actual game resolution and formats
@@ -189,6 +227,9 @@ private:
     std::array<ComPtr<ID3D12Resource>, texture_count> resources_;
     ComPtr<ID3D12Resource> result_;
     ComPtr<ID3D12Fence> fence_;
+    ComPtr<ID3D12QueryHeap> timestamps_;
+    ComPtr<ID3D12Resource> timing_buffer_;
+    uint64_t frequency_{};
     Handle completed_event_{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     std::array<Vec2, max_jitter_phases> jitter_{};
     uint32_t jitter_count_{};
@@ -203,16 +244,18 @@ int serve(Channel& channel, HANDLE request, HANDLE response, HANDLE stop, HANDLE
         Renderer renderer(channel);
         renderer.publish(channel);
         SetEvent(response);
+        WorkerTiming timing{};
         for (;;) {
             const HANDLE events[]{client, stop, request};
             const auto received = WaitForMultipleObjects(3, events, FALSE, INFINITE);
             if (received == WAIT_OBJECT_0 || received == WAIT_OBJECT_0 + 1) return 0;
             if (received != WAIT_OBJECT_0 + 2) throw std::runtime_error("Could not wait for game frame");
             const auto frame = renderer.submit(channel.request);
+            channel.timing = timing;
             channel.submitted_sequence = static_cast<uint32_t>(frame.sequence);
             channel.status = Status::submitted;
             const auto acknowledged = SetEvent(response);
-            renderer.retire(frame, client);
+            timing = renderer.retire(frame, client);
             if (!acknowledged) throw std::runtime_error("Could not acknowledge frame submission");
         }
     } catch (const std::exception& error) {

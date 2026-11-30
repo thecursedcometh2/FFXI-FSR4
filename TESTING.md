@@ -87,6 +87,10 @@ Using the offline test above, 99.38% of valid overlapping samples agreed with th
 
 Follow the [in-game install instructions](BUILDING.md#try-in-game-native-aa). Keep the tested launcher, dimensions and dgVoodoo2 settings for the first run. With the experiment enabled, record the effective provider and whether the first-frame message appears. Compare a still view and a slow camera pan with the experiment off and on. Note any blank frames, color shifts, trails or stalls. Save `ReShade.log`, including the frame timing summary and any disable message. The timing summary reports the interval between scene scaling draws and wall-clock time in guide preparation, CPU submission and output encoding. CPU submission includes waiting for the worker to acknowledge the queued frame. Compare the scene scaling interval or measured in-game FPS to evaluate the full frame cost. After three consecutive intervals of 100 ms or longer, the experiment switches itself off. Repeat with explicit providers after the first test succeeds.
 
+### GPU timing comparison
+
+Keep the same scene and resolution and leave Native AA enabled for at least five seconds. Keep the game visible. The log emits `Experimental FSR GPU timings` from up to 24 frames after the first frame. D3D11 timestamps measure depth staging and guide generation, copies into the shared inputs, and output encoding. D3D12 timestamps measure FSR and its input transitions, then the copy and transitions into shared output. The log reports valid sample counts for each API. A zero sample count indicates unavailable measurements. Compare the log with the off/on FPS in the same scene. The stage timings exclude time waiting on queue dependencies.
+
 ## FFXI capture and acceptance gates
 
 1. Confirm the original launcher and wrapper run on an unmodified game setup. Record OS, GPU, driver, launcher, dgVoodoo/ReShade versions, AA, window dimensions, aspect, viewport, background dimensions, UI size, and whether ReShade effects are already active.
