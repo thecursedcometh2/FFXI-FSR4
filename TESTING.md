@@ -51,6 +51,10 @@ A matching F9 export also succeeded at the scene-scaling draw with DisplayDepth 
 
 The direct readback and visual alignment are verified for this stationary frame. Projection reconstruction, projection jitter, and camera/object motion vectors remain unverified.
 
+### F10 camera comparison
+
+Both captures completed with 13 draw samples, 52 readable buffer slots and zero trace omissions. In slot 0 for matching world draws 10 and 26, rows 23–26 describe the same view transform within each frame and change after the tilt. The 3×3 rotation rows are orthonormal, and the translation equals the negative rotation applied to the camera position in row 30 within the precision of the log. Rows 15–18 vary by draw and are consistent with object transforms. The diagnostic has now been extended past its original 32-row limit in slot 0 to look for the projection used with those transforms. Camera jitter and motion vectors still require independent validation.
+
 ## FFXI capture and acceptance gates
 
 1. Confirm the original launcher and wrapper run on an unmodified game setup. Record OS, GPU, driver, launcher, dgVoodoo/ReShade versions, AA, window dimensions, aspect, viewport, background dimensions, UI size, and whether ReShade effects are already active.

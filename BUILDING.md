@@ -176,7 +176,7 @@ Press **Win+R**, type `%TEMP%`, and press **Enter**. Sort by **Date modified** a
 
 To help identify which shader values describe the camera, stand still and press **F10** once with the game window focused. Let the frame finish. Tilt the camera upward slightly without walking or zooming, then stop moving it and press **F10** again. The add-on captures one frame per key press. Either capture can briefly pause the game. Share the single `ReShade.log` containing both captures. Search for `FFXI constants end` and check that each capture reports a nonzero `readable_slots` count.
 
-F10 records up to two separated scene draws per vertex shader, eight shaders per capture, and 32 rows from each of the first four bound constant-buffer slots. This is an input diagnostic. Identifying the actual projection and separating it from object transforms requires comparing the resulting values.
+F10 records up to two separated scene draws per vertex shader, eight shaders per capture, and up to 128 rows from constant-buffer slot 0 and 32 rows each from slots 1–3. This is an input diagnostic. Identifying the actual projection and separating it from object transforms requires comparing the resulting values.
 
 ### 3. Uninstall
 
