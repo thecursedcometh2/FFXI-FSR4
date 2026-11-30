@@ -71,6 +71,10 @@ int main()
     CHECK(!runtime::valid_request(request, 1, 8));
     CHECK(runtime::input_ticket(request.sequence) == 5);
     CHECK(runtime::output_ticket(request.sequence) == 6);
+    CHECK(!runtime::fence_reached(5, runtime::output_ticket(request.sequence)));
+    CHECK(runtime::fence_reached(6, runtime::output_ticket(request.sequence)));
+    CHECK(runtime::fence_reached(7, runtime::output_ticket(request.sequence)));
+    CHECK(!runtime::fence_reached(std::numeric_limits<uint64_t>::max(), runtime::output_ticket(request.sequence)));
     request.jitter_phase = 8;
     CHECK(!runtime::valid_request(request, 2, 8));
     request.jitter_phase = 0;

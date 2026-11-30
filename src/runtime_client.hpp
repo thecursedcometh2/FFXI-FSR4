@@ -40,8 +40,9 @@ public:
         mapping_.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(Channel), nullptr));
         request_.reset(CreateEventW(&inherit, FALSE, FALSE, nullptr));
         response_.reset(CreateEventW(&inherit, FALSE, FALSE, nullptr));
+        stop_.reset(CreateEventW(&inherit, TRUE, FALSE, nullptr));
         HANDLE client{};
-        if (!mapping_ || !request_ || !response_ ||
+        if (!mapping_ || !request_ || !response_ || !stop_ ||
             !DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &client, SYNCHRONIZE, TRUE, 0))
             throw std::runtime_error("Cannot create private runtime channel");
         const OwnedHandle client_handle(client);
@@ -53,7 +54,7 @@ public:
         channel_->adapter_high = adapter_desc.AdapterLuid.HighPart;
         channel_->requested = backend;
 
-        std::array handles{mapping_.get(), request_.get(), response_.get(), client_handle.get()};
+        std::array handles{mapping_.get(), request_.get(), response_.get(), stop_.get(), client_handle.get()};
         std::wstring args = L"\"" + worker.native() + L"\" --inherited-session";
         for (auto handle : handles) args += L" " + std::to_wstring(reinterpret_cast<uintptr_t>(handle));
 
@@ -84,14 +85,10 @@ public:
     ~Session()
     {
         if (!process_) return;
-        // A request in flight can still be reading the mapping. Never overwrite it.
-        // Release the session's worker if it has not completed a bounded wait.
-        if (in_flight_ || !ready_) {
-            if (WaitForSingleObject(process_.get(), 0) == WAIT_TIMEOUT) TerminateProcess(process_.get(), 1);
-        } else {
-            channel_->operation = Operation::stop;
-            SetEvent(request_.get());
-        }
+        // An acknowledged frame can still have a D3D11 wait queued. Let
+        // the worker finish that frame before asking the OS to release it.
+        if (ready_) SetEvent(stop_.get());
+        else if (WaitForSingleObject(process_.get(), 0) == WAIT_TIMEOUT) TerminateProcess(process_.get(), 1);
     }
 
     bool poll()
@@ -126,6 +123,10 @@ public:
     Vec2 jitter(uint32_t phase) const { return channel_->jitter[phase]; }
     uint32_t advance(uint32_t phase) const { return (phase + 1) % channel_->jitter_count; }
     BackendChoice backend() const { return channel_->effective; }
+    bool completed(uint32_t sequence) const
+    {
+        return fence_reached(fence_->GetCompletedValue(), output_ticket(sequence));
+    }
 
     void render(ID3D11DeviceContext* context, const FrameRequest& frame)
     {
@@ -136,25 +137,24 @@ public:
         context->Flush();
 
         channel_->request = frame;
-        channel_->operation = Operation::frame;
-        in_flight_ = true;
         if (!SetEvent(request_.get())) throw std::runtime_error("Could not request a frame");
-        const DWORD budget_ms = frame.sequence == 1 ? 500 : 120;
+        constexpr DWORD budget_ms = 50;
         const DWORD reply = wait_reply(budget_ms);
         if (reply == WAIT_TIMEOUT) {
-            const auto completed = fence_->GetCompletedValue();
-            const auto* pending = completed == UINT64_MAX ? "device removed" :
-                                  completed < input_ticket(frame.sequence) ? "D3D11 input fence pending" :
-                                  completed < output_ticket(frame.sequence) ? "D3D12 output fence pending" :
-                                  "worker reply pending";
-            throw std::runtime_error("AMD frame " + std::to_string(frame.sequence) +
-                                     " exceeded " + std::to_string(budget_ms) + " ms (" + pending +
-                                     ", fence=" + std::to_string(completed) + ')');
+            throw std::runtime_error("AMD submission for frame " + std::to_string(frame.sequence) +
+                                     " exceeded " + std::to_string(budget_ms) + " ms (fence=" +
+                                     std::to_string(fence_->GetCompletedValue()) + ')');
         }
-        check_reply(reply, Status::complete);
-        if (channel_->completed_sequence != frame.sequence || fence_->GetCompletedValue() != output_ticket(frame.sequence))
-            throw std::runtime_error("Runtime did not complete the requested GPU frame");
-        in_flight_ = false;
+        check_reply(reply, Status::submitted);
+        if (channel_->submitted_sequence != frame.sequence)
+            throw std::runtime_error("Runtime acknowledged the wrong GPU frame");
+        const auto ticket = output_ticket(frame.sequence);
+        const auto value = fence_->GetCompletedValue();
+        if (value == UINT64_MAX || (value < ticket && WaitForSingleObject(process_.get(), 0) != WAIT_TIMEOUT))
+            throw std::runtime_error("AMD worker exited or the graphics device was removed before frame completion");
+        // Order the following encode and scale draw on the D3D11 queue.
+        if (FAILED(fenced->Wait(fence_.Get(), ticket)))
+            throw std::runtime_error("Could not queue the wait for the FSR output");
     }
 
 private:
@@ -184,10 +184,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> graphics_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, texture_count> resources_;
     Microsoft::WRL::ComPtr<ID3D11Fence> fence_;
-    OwnedHandle mapping_, request_, response_, process_;
+    OwnedHandle mapping_, request_, response_, stop_, process_;
     std::unique_ptr<Channel, UnmapChannel> channel_;
     bool ready_{};
-    bool in_flight_{};
 };
 
 } // namespace ffxi::runtime

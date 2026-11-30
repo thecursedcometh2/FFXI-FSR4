@@ -10,13 +10,12 @@
 namespace ffxi::runtime {
 
 constexpr uint32_t signature = 0x31525846u; // FXR1
-constexpr uint32_t version = 1;
+constexpr uint32_t version = 2;
 constexpr uint32_t max_extent = 4096;
 constexpr uint32_t max_jitter_phases = 64;
 
 enum class BackendChoice : uint32_t { automatic, fsr31, fsr4 };
-enum class Status : uint32_t { starting, ready, complete, failed };
-enum class Operation : uint32_t { frame, stop };
+enum class Status : uint32_t { starting, ready, submitted, failed };
 enum Texture : size_t { color, depth, motion, output, texture_count };
 
 struct FrameRequest {
@@ -40,9 +39,8 @@ struct alignas(8) Channel {
     BackendChoice requested{};
     BackendChoice effective{};
     Status status{};
-    Operation operation{};
     uint32_t jitter_count{};
-    uint32_t completed_sequence{};
+    uint32_t submitted_sequence{};
     std::array<uint64_t, texture_count> texture_handles{};
     uint64_t fence_handle{};
     FrameRequest request{};
@@ -70,6 +68,10 @@ constexpr bool supported_backend(BackendChoice backend)
 
 constexpr uint64_t input_ticket(uint32_t sequence) { return 2ull * sequence - 1; }
 constexpr uint64_t output_ticket(uint32_t sequence) { return 2ull * sequence; }
+constexpr bool fence_reached(uint64_t value, uint64_t ticket)
+{
+    return value != UINT64_MAX && value >= ticket;
+}
 
 inline bool valid_request(const FrameRequest& request, uint32_t previous_sequence, uint32_t jitter_count)
 {

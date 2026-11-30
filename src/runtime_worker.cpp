@@ -72,6 +72,7 @@ public:
         result_ = texture(device_.Get(), extent_, formats[output], D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         check_hr(device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence_)), "Create shared frame fence");
+        if (!completed_event_.get()) throw std::runtime_error("Could not create the GPU completion event");
     }
 
     void publish(Channel& channel)
@@ -95,7 +96,7 @@ public:
         channel.status = Status::ready;
     }
 
-    void render(const FrameRequest& request)
+    Frame submit(const FrameRequest& request)
     {
         if (!valid_request(request, completed_, jitter_count_)) throw std::runtime_error("Invalid or out-of-order frame");
         commands_.begin();
@@ -115,16 +116,27 @@ public:
         list->CopyResource(resources_[output].Get(), result_.Get());
         transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         transition(list, result_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const auto ticket = output_ticket(request.sequence);
+        check_hr(fence_->SetEventOnCompletion(ticket, completed_event_.get()), "Register frame completion");
         // Record while D3D11 is still producing the inputs. Queue the GPU
         // dependency immediately before submitting commands that read them.
         check_hr(commands_.queue->Wait(fence_.Get(), input_ticket(request.sequence)), "Queue D3D11 input dependency");
         commands_.execute();
 
-        const auto ticket = output_ticket(request.sequence);
         if (FAILED(commands_.queue->Signal(fence_.Get(), ticket))) ExitProcess(2);
-        wait_gpu(fence_.Get(), ticket);
+        return frame;
+    }
+
+    void retire(const Frame& frame, HANDLE client)
+    {
+        // Once acknowledged, keep the signal alive even when the add-on
+        // requests shutdown. Only a dead game can abandon the dependency.
+        const HANDLE events[]{completed_event_.get(), client};
+        if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0 ||
+            !fence_reached(fence_->GetCompletedValue(), output_ticket(static_cast<uint32_t>(frame.sequence))))
+            ExitProcess(2);
         fsr_.completed(frame);
-        completed_ = request.sequence;
+        completed_ = static_cast<uint32_t>(frame.sequence);
     }
 
 private:
@@ -177,12 +189,13 @@ private:
     std::array<ComPtr<ID3D12Resource>, texture_count> resources_;
     ComPtr<ID3D12Resource> result_;
     ComPtr<ID3D12Fence> fence_;
+    Handle completed_event_{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     std::array<Vec2, max_jitter_phases> jitter_{};
     uint32_t jitter_count_{};
     uint32_t completed_{};
 };
 
-int serve(Channel& channel, HANDLE request, HANDLE response, HANDLE client)
+int serve(Channel& channel, HANDLE request, HANDLE response, HANDLE stop, HANDLE client)
 {
     try {
         if (channel.magic != signature || channel.protocol != version || !supported_extent(channel.extent) ||
@@ -191,17 +204,16 @@ int serve(Channel& channel, HANDLE request, HANDLE response, HANDLE client)
         renderer.publish(channel);
         SetEvent(response);
         for (;;) {
-            const HANDLE events[]{client, request};
-            const auto received = WaitForMultipleObjects(2, events, FALSE, INFINITE);
-            if (received == WAIT_OBJECT_0) return 0;
-            if (received != WAIT_OBJECT_0 + 1) throw std::runtime_error("Could not wait for game frame");
-            if (channel.operation == Operation::stop) return 0;
-            if (channel.operation != Operation::frame) throw std::runtime_error("Unknown runtime command");
-            const auto frame = channel.request;
-            renderer.render(frame);
-            channel.completed_sequence = frame.sequence;
-            channel.status = Status::complete;
-            SetEvent(response);
+            const HANDLE events[]{client, stop, request};
+            const auto received = WaitForMultipleObjects(3, events, FALSE, INFINITE);
+            if (received == WAIT_OBJECT_0 || received == WAIT_OBJECT_0 + 1) return 0;
+            if (received != WAIT_OBJECT_0 + 2) throw std::runtime_error("Could not wait for game frame");
+            const auto frame = renderer.submit(channel.request);
+            channel.submitted_sequence = static_cast<uint32_t>(frame.sequence);
+            channel.status = Status::submitted;
+            const auto acknowledged = SetEvent(response);
+            renderer.retire(frame, client);
+            if (!acknowledged) throw std::runtime_error("Could not acknowledge frame submission");
         }
     } catch (const std::exception& error) {
         std::snprintf(channel.error.data(), channel.error.size(), "%s", error.what());
@@ -216,13 +228,13 @@ int serve(Channel& channel, HANDLE request, HANDLE response, HANDLE client)
 int main(int argc, char** argv)
 {
     try {
-        if (argc != 6 || std::string_view(argv[1]) != "--inherited-session") return 1;
+        if (argc != 7 || std::string_view(argv[1]) != "--inherited-session") return 1;
         const Handle mapping(parse_handle(argv[2])), request(parse_handle(argv[3])),
-                     response(parse_handle(argv[4])), client(parse_handle(argv[5]));
+                     response(parse_handle(argv[4])), stop(parse_handle(argv[5])), client(parse_handle(argv[6]));
         std::unique_ptr<Channel, Unmap> channel(
             static_cast<Channel*>(MapViewOfFile(mapping.get(), FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Channel))));
         if (!channel) return 1;
-        return serve(*channel, request.get(), response.get(), client.get());
+        return serve(*channel, request.get(), response.get(), stop.get(), client.get());
     } catch (const std::exception&) {
         return 1;
     }

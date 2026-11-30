@@ -30,6 +30,7 @@ public:
         attempted = false;
         rendered = false;
         sequence_ = phase_ = 0;
+        first_completed_ = false;
         reset_ = true;
         missed_frames_ = 0;
         slow_frames_ = 0;
@@ -97,6 +98,10 @@ public:
                 return nullptr;
             }
 
+            if (sequence_ && !first_completed_ && session_->completed(1)) {
+                first_completed_ = true;
+                reshade::log::message(reshade::log::level::info, "Experimental FSR completed its first in-game Native AA frame");
+            }
             missed_frames_ = 0;
             if (!camera.valid() || !patched || patched != eligible) {
                 char line[170];
@@ -133,7 +138,7 @@ public:
             if (measure && timing_.samples < 8) {
                 timing_.period += elapsed;
                 timing_.prepare += milliseconds(submitted - now);
-                timing_.handoff += milliseconds(returned - submitted);
+                timing_.submission += milliseconds(returned - submitted);
                 timing_.encode += milliseconds(clock::now() - returned);
                 if (++timing_.samples == 8) log_timing();
             }
@@ -144,7 +149,7 @@ public:
             reset_ = false;
             rendered = true;
             if (sequence_ == 1)
-                reshade::log::message(reshade::log::level::info, "Experimental FSR completed its first in-game Native AA frame");
+                reshade::log::message(reshade::log::level::info, "Experimental FSR queued its first in-game Native AA frame");
             return result;
         } catch (const std::exception& error) {
             char line[300];
@@ -168,9 +173,9 @@ private:
         const auto samples = static_cast<float>(timing_.samples);
         char line[225];
         std::snprintf(line, sizeof(line),
-                      "Experimental FSR timings (%ux%u, %u frames, averages in ms): interval=%.1f prepare=%.1f GPU handoff=%.1f encode=%.1f",
+                      "Experimental FSR timings (%ux%u, %u frames, averages in ms): interval=%.1f prepare=%.1f CPU submission=%.1f encode=%.1f",
                       extent_.width, extent_.height, timing_.samples, timing_.period / samples, timing_.prepare / samples,
-                      timing_.handoff / samples, timing_.encode / samples);
+                      timing_.submission / samples, timing_.encode / samples);
         reshade::log::message(reshade::log::level::info, line);
     }
 
@@ -192,9 +197,10 @@ private:
     unsigned missed_frames_{}, slow_frames_{};
     struct Timings {
         unsigned samples{};
-        float period{}, prepare{}, handoff{}, encode{};
+        float period{}, prepare{}, submission{}, encode{};
     } timing_;
     bool enabled_{};
+    bool first_completed_{};
     bool reset_ = true;
 };
 
