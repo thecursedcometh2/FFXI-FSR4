@@ -168,9 +168,9 @@ Open the active `ReShade.log` in Notepad. Search for **Searching for add-ons** t
 
 ### Capture the scene as images with F9
 
-If RenderDoc cannot follow your launcher into FFXI, the updated ReShade diagnostic can save two color previews. Start the game normally, stand still, open the FFXI main menu, and press **F9** once with the game focused. The game may pause briefly as the add-on reads back the textures.
+If RenderDoc cannot follow your launcher into FFXI, the updated ReShade diagnostic can save two color previews and a depth preview for the D24S8 scene target. Start the game normally, stand still, open the FFXI main menu, and press **F9** once with the game focused. The game may pause briefly as the add-on reads back the textures.
 
-Press **Win+R**, type `%TEMP%`, and press **Enter**. Sort by **Date modified** and look for the newest matching pair of `ffxi-trace-…-scene.bmp` and `ffxi-trace-…-scaled.bmp`. The first is the scene input before the detected scaling draw. The second is the intermediate output before the next draw on that target. The images preserve their respective aspect ratios and are resized for sharing. If no pair appears, look for `FFXI image capture incomplete` in `ReShade.log`.
+Press **Win+R**, type `%TEMP%`, and press **Enter**. Sort by **Date modified** and look for the newest matching pair of `ffxi-trace-…-scene.bmp` and `ffxi-trace-…-scaled.bmp`. The first is the scene input before the detected scaling draw. The second is the intermediate output before the next draw on that target. The matching `ffxi-trace-…-depth.bmp` shows depth from the same scene draw as the scene image. It applies a display contrast curve to raw device depth and does not assume camera clipping planes. The images preserve their respective aspect ratios and are resized for sharing. If a file is missing, look for `FFXI image capture incomplete` or `FFXI depth preview unavailable` in `ReShade.log`.
 
 ### 3. Uninstall
 

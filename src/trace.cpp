@@ -68,11 +68,13 @@ struct Capture {
     Surface initial_backbuffer;
     Surface current_target;
     Surface scene_target;
+    Microsoft::WRL::ComPtr<ID3D11Resource> scene_depth;
     Surface pixel_input;
     uint64_t image_stamp{};
     uint64_t image_output{};
     bool output_pending{};
     bool source_saved{};
+    bool depth_saved{};
     bool output_saved{};
 };
 
@@ -156,6 +158,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
     if (capture.swapchain == swapchain) {
         active_context.store(0, std::memory_order_relaxed);
         capture.swapchain = nullptr;
+        capture.scene_depth.Reset();
         if (capture.image_stamp) {
             if (capture.source_saved && capture.output_saved) {
                 char message[140];
@@ -166,6 +169,9 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
             } else {
                 reshade::log::message(Level::warning, "FFXI image capture incomplete: scene scaling signature not found or image write failed");
             }
+            reshade::log::message(capture.depth_saved ? Level::info : Level::warning,
+                                 capture.depth_saved ? "FFXI depth preview saved as the matching -depth.bmp"
+                                                     : "FFXI depth preview unavailable: D24S8 readback or image write failed");
         }
         finish_capture();
     }
@@ -177,7 +183,7 @@ void present(api::command_queue* queue, api::swapchain* swapchain, const api::re
         capture.current_target = capture.scene_target = capture.pixel_input = {};
         capture.image_stamp = image_requested ? GetTickCount64() : 0;
         capture.image_output = 0;
-        capture.output_pending = capture.source_saved = capture.output_saved = false;
+        capture.output_pending = capture.source_saved = capture.output_saved = capture.depth_saved = false;
         capture.count = capture.omitted = 0;
         capture.vertex_shader = capture.pixel_shader = capture.blend = capture.depth_state = 0;
         capture.initial_backbuffer = surface(queue->get_device(), swapchain->get_current_back_buffer());
@@ -194,6 +200,7 @@ void destroy_swapchain(api::swapchain* swapchain, bool)
     if (capture.swapchain != swapchain) return;
     active_context.store(0, std::memory_order_relaxed);
     capture.swapchain = nullptr;
+    capture.scene_depth.Reset();
     reshade::log::message(Level::warning, "FFXI trace cancelled because the swap chain was destroyed or resized");
 }
 
@@ -213,6 +220,10 @@ void targets(api::command_list* command, uint32_t count, const api::resource_vie
         entry.first.height == entry.second.height &&
         (entry.first.width > capture.initial_backbuffer.width || entry.first.height > capture.initial_backbuffer.height)) {
         capture.scene_target = entry.first;
+        if (capture.image_stamp && !capture.image_output) {
+            auto* native_depth = reinterpret_cast<ID3D11DepthStencilView*>(static_cast<uintptr_t>(depth.handle));
+            native_depth->GetResource(capture.scene_depth.ReleaseAndGetAddressOf());
+        }
     }
     append(entry);
 }
@@ -286,6 +297,8 @@ void capture_images(api::command_list* command)
         if (reinterpret_cast<uintptr_t>(resource.Get()) != capture.pixel_input.id) return;
         capture.image_output = target.id;
         capture.source_saved = trace_image::save(native, resource.Get(), capture.image_stamp, L"scene");
+        capture.depth_saved = trace_image::save(native, capture.scene_depth.Get(), capture.image_stamp, L"depth", true);
+        capture.scene_depth.Reset();
         capture.output_pending = capture.source_saved;
     }
 }

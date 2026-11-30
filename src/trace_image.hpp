@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -13,7 +14,7 @@ namespace trace_image {
 // One-shot diagnostic. Read back the selected D3D11 texture and save a
 // bounded RGB preview. Row order is top-down to match the texture.
 inline bool save(ID3D11DeviceContext* context, ID3D11Resource* source, uint64_t stamp,
-                 const wchar_t* label) noexcept
+                 const wchar_t* label, bool depth = false) noexcept
 {
     if (!source) return false;
     try {
@@ -25,7 +26,10 @@ inline bool save(ID3D11DeviceContext* context, ID3D11Resource* source, uint64_t 
         const bool rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ||
                           desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
                           desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-        if (!rgba || desc.SampleDesc.Count != 1 || desc.ArraySize != 1 ||
+        const bool d24 = desc.Format == DXGI_FORMAT_R24G8_TYPELESS ||
+                         desc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT;
+        if ((depth ? !d24 || desc.MipLevels != 1 : !rgba) ||
+            desc.SampleDesc.Count != 1 || desc.ArraySize != 1 ||
             desc.Width == 0 || desc.Height == 0) return false;
 
         wchar_t temp[MAX_PATH]{};
@@ -49,8 +53,10 @@ inline bool save(ID3D11DeviceContext* context, ID3D11Resource* source, uint64_t 
         desc.BindFlags = desc.MiscFlags = 0;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (depth) desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
         if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return false;
-        context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), 0, nullptr);
+        if (depth) context->CopyResource(staging.Get(), texture.Get());
+        else context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), 0, nullptr);
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
@@ -60,9 +66,20 @@ inline bool save(ID3D11DeviceContext* context, ID3D11Resource* source, uint64_t 
             auto* out = pixels.data() + static_cast<size_t>(y) * stride;
             for (UINT x = 0; x < width; ++x) {
                 const auto* rgba_pixel = row + (x * desc.Width / width) * 4;
-                *out++ = rgba_pixel[2];
-                *out++ = rgba_pixel[1];
-                *out++ = rgba_pixel[0];
+                if (depth) {
+                    uint32_t packed{};
+                    std::memcpy(&packed, rgba_pixel, sizeof(packed));
+                    const float z = float(packed & 0x00ffffffu) / 16777215.f;
+                    // Contrast curve for inspecting device depth without assuming camera planes.
+                    const auto gray = static_cast<uint8_t>(255.f / (1.f + 128.f * (1.f - z)));
+                    *out++ = gray;
+                    *out++ = gray;
+                    *out++ = gray;
+                } else {
+                    *out++ = rgba_pixel[2];
+                    *out++ = rgba_pixel[1];
+                    *out++ = rgba_pixel[0];
+                }
             }
         }
         context->Unmap(staging.Get(), 0);

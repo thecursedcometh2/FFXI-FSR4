@@ -6,12 +6,12 @@
 | --- | --- | --- |
 | Reference investigation | Source audited | Clarity installer, defaults, presets and release material, with source inspection of Feeder, the OptiScaler fork, upstream OptiScaler, ReShade API and AMD backend. [Feasibility findings](docs/FEASIBILITY.md) |
 | Frame contract and history | Implemented, compiled and unit tested | Linux CTest checks equal extents, jitter/velocity signs, provider classification, invalid timing and history resets. |
-| FSR 3.1 / 4 Native AA probe | Implemented and x64 Windows cross-compiled | Pinned official API declarations, device provider queries, dispatch, and validation code are in place. Shader execution and GPU readback are unverified. |
-| x64/x86 GPU transport probe | Implemented and Windows cross-compiled | Inherited handles, LUID match, texture and fence checks, child exit and timeout detection, recovery, and test-pixel validation. No Windows GPU run. |
+| FSR 3.1 / 4 Native AA probe | Both standalone GPU runs passed | User-reported Radeon RX 9070 XT runs selected AMD FSR 3.1.6 and 4.1.2. Each ran at 960×540 input and output, returned eight jitter phases, and passed 48 frame readbacks with exit code 0. |
+| x64/x86 GPU transport probe | Standalone Windows GPU run passed | User-reported RX 9070 XT run verified color, depth guide, motion guide and output round trips at 64×32 and 128×72. It detected early child exit and a stalled child, then completed with exit code 0. |
 | FFXI D3D11 pass trace | Loaded and captured one frame in FFXI | Two stationary captures completed with zero omissions on the 8,192-entry build. Their trace records match through the scene scaling draw. |
 | Dependency and package scripts | Executed | PowerShell 7 fetched and verified pinned input files and both AMD DLLs, installed the DLL pair into a temporary probe directory, and assembled an archive that passed ZIP validation. |
 | Actual FFXI Native AA | Blocked | The first FFXI trace identifies a candidate scene-to-output draw. Confirm its texture contents, UI boundary, depth alignment, and temporal inputs before integrating FSR. |
-| Runtime IQ, stability and performance | Unverified | Cloud execution is Linux without Windows D3D, a GPU device, or FFXI. |
+| Runtime IQ, stability and performance | Unverified | The standalone FSR 3.1 and FSR 4 runs verify dispatch and readback. Temporal image quality, stability and performance in FFXI remain unverified. |
 
 GitHub Actions built both Windows targets with MSVC and packaged the validation tools. LLVM MinGW cross-builds also passed. [Successful Windows build](https://github.com/thecursedcometh2/FFXI-FSR4/actions/runs/46353760581) Both standalone shader entry points compiled to Shader Model 6.0 with DXC on Linux. The workflow checks the actual Shader Model 5.0 profiles with the Windows D3D compiler before packaging.
 
@@ -33,7 +33,21 @@ The latest `ReShade.log` contains a menu-closed frame followed by a menu-open fr
 | 4370–4484 | 8743–8932 | The draw sequences diverge after scaling and before the first presentation copy. Summing the logged draw groups gives 1,114 draws with the menu closed and 1,318 with it open. |
 | 4485–4491 | 8933–8939 | Identical final presentation records show the intermediate copied through a second 2560×1440 texture to the backbuffer, followed by one backbuffer draw. |
 
-The scene scaling draw is the candidate insertion point for FSR before menu composition. This comparison places the menu-dependent work after scaling for the tested setup. Use the [F9 image capture](BUILDING.md#capture-the-scene-as-images-with-f9) to inspect whether nameplates or other interface elements are present in the source and to compare it with the 16:9 intermediate. The image path is Windows cross-compiled and still needs its first in-game run. Projection jitter and motion vectors remain unverified.
+The scene scaling draw is the candidate insertion point for FSR before main-menu composition. This comparison places the menu-dependent work after scaling for the tested setup.
+
+### F9 texture previews
+
+The first F9 in-game run produced a matching scene and scaled image pair. The scene preview is 1536×1536 and the scaled preview is 1536×864. The add-on resized the previews for sharing. The F8 trace measured the game textures at 4096×4096 and 2560×1440, respectively.
+
+The crate at the left, the cliff edges and the player character all remain visible at corresponding positions after scaling. The scene spans the widescreen output and is vertically squeezed relative to the square preview. Keeping the game's existing scaling draw would preserve this aspect mapping. The main menu is absent from both previews, while the overhead nameplate and its icon appear in both. Native AA at the scene boundary would therefore also process those world-space labels unless they are separated or accounted for.
+
+These previews verify the sampled color at the boundary in this setup.
+
+### Scene depth inspection
+
+ReShade Generic Depth automatically picked the 2560×1440 depth target and DisplayDepth was black. Selecting the 4096×4096 D24S8 entry produced a usable DisplayDepth image. In a stationary color/depth pair, the character, nearest tower, scaffolding and cliff silhouettes align visually. The grayscale view shows nearby geometry darker and the distant cliffs and sky lighter. The nameplate is also visible in the diagnostic, so world-space labels still need consideration when integrating the temporal guides.
+
+This verifies visible alignment in one stationary frame. The next integration checks are direct depth sampling at the scene-scaling draw, raw depth interpretation, projection jitter and camera/object motion vectors.
 
 ## FFXI capture and acceptance gates
 
