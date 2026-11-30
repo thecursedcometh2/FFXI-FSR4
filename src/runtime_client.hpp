@@ -25,7 +25,8 @@ struct UnmapChannel {
 
 class Session {
 public:
-    Session(ID3D11Device* graphics, const std::filesystem::path& worker, Extent extent, BackendChoice backend)
+    Session(ID3D11Device* graphics, const std::filesystem::path& worker, Extent extent, BackendChoice backend,
+            bool shared_uav)
         : graphics_(graphics)
     {
         using Microsoft::WRL::ComPtr;
@@ -53,6 +54,7 @@ public:
         channel_->adapter_low = adapter_desc.AdapterLuid.LowPart;
         channel_->adapter_high = adapter_desc.AdapterLuid.HighPart;
         channel_->requested = backend;
+        channel_->request_shared_uav = shared_uav ? 1u : 0u;
 
         std::array handles{mapping_.get(), request_.get(), response_.get(), stop_.get(), client_handle.get()};
         std::wstring args = L"\"" + worker.native() + L"\" --inherited-session";
@@ -123,6 +125,8 @@ public:
     Vec2 jitter(uint32_t phase) const { return channel_->jitter[phase]; }
     uint32_t advance(uint32_t phase) const { return (phase + 1) % channel_->jitter_count; }
     BackendChoice backend() const { return channel_->effective; }
+    bool use_shared_uavs() const { return channel_->request_shared_uav != 0; }
+    bool direct_output() const { return channel_->direct_output != 0; }
     bool completed(uint32_t sequence) const
     {
         return fence_reached(fence_->GetCompletedValue(), output_ticket(sequence));

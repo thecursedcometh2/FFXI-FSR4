@@ -10,7 +10,7 @@
 namespace ffxi::runtime {
 
 constexpr uint32_t signature = 0x31525846u; // FXR1
-constexpr uint32_t version = 3;
+constexpr uint32_t version = 4;
 constexpr uint32_t max_extent = 4096;
 constexpr uint32_t max_jitter_phases = 64;
 constexpr uint32_t last_profile_frame = 25;
@@ -53,19 +53,21 @@ struct alignas(8) Channel {
     Status status{};
     uint32_t jitter_count{};
     uint32_t submitted_sequence{};
+    uint32_t request_shared_uav{};
     std::array<uint64_t, texture_count> texture_handles{};
     uint64_t fence_handle{};
     FrameRequest request{};
     std::array<Vec2, max_jitter_phases> jitter{};
     std::array<char, 256> error{};
+    uint32_t direct_output{};
     WorkerTiming timing{};
 };
 
 static_assert(sizeof(FrameRequest) == 28);
 static_assert(offsetof(Channel, texture_handles) == 48);
 static_assert(offsetof(Channel, request) == 88);
-static_assert(offsetof(Channel, timing) == 884);
-static_assert(sizeof(Channel) == 896);
+static_assert(offsetof(Channel, timing) == 888);
+static_assert(sizeof(Channel) == 904);
 static_assert(std::is_trivially_copyable_v<Channel>);
 
 constexpr bool supported_extent(Extent extent)

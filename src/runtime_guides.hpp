@@ -93,6 +93,11 @@ public:
         output_uav.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         output_uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
         for (size_t i = 0; i < local_.size(); ++i) {
+            if (i != output && session.use_shared_uavs() &&
+                SUCCEEDED(device->CreateUnorderedAccessView(session.texture(static_cast<Texture>(i)), nullptr, &uavs_[i]))) {
+                ++direct_inputs_;
+                continue;
+            }
             local_[i] = texture(device, formats[i], D3D11_BIND_UNORDERED_ACCESS |
                                  (i == output ? D3D11_BIND_SHADER_RESOURCE : 0));
             require(device->CreateUnorderedAccessView(local_[i].Get(), i == output ? &output_uav : nullptr, &uavs_[i]),
@@ -114,6 +119,8 @@ public:
         desc.Usage = D3D11_USAGE_DEFAULT;
         require(device->CreateBuffer(&desc, nullptr, &constants_), "Could not create guide constants");
     }
+
+    unsigned direct_inputs() const { return direct_inputs_; }
 
     void prepare(ID3D11DeviceContext* immediate, const Session& session,
                  ID3D11ShaderResourceView* scene, ID3D11Resource* depth, const trace_motion::Camera& camera,
@@ -179,7 +186,7 @@ public:
         commands_->CSSetUnorderedAccessViews(0, 3, unbound.data(), nullptr);
         profile.mark(commands_.Get(), GuideProfile::copies_start);
         for (size_t i = color; i <= motion; ++i)
-            commands_->CopyResource(session.texture(static_cast<Texture>(i)), local_[i].Get());
+            if (local_[i]) commands_->CopyResource(session.texture(static_cast<Texture>(i)), local_[i].Get());
         execute(immediate);
         encoded_view_ = display_views_[array][srgb].Get();
     }
@@ -272,6 +279,7 @@ private:
     }
 
     Extent extent_;
+    unsigned direct_inputs_{};
     ComPtr<ID3D11DeviceContext> commands_;
     ComPtr<ID3D11ComputeShader> prepare_, prepare_array_, encode_;
     std::array<ComPtr<ID3D11Texture2D>, texture_count> local_;

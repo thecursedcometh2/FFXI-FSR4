@@ -66,10 +66,23 @@ public:
                                D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
         constexpr std::array formats{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
                                      DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
-        for (size_t i = 0; i < resources_.size(); ++i)
+        for (size_t i = 0; i < resources_.size(); ++i) {
+            if (channel.request_shared_uav) {
+                try {
+                    resources_[i] = texture(device_.Get(), extent_, formats[i],
+                                            flags | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                            D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_FLAG_SHARED);
+                    if (i == output) direct_output_ = true;
+                    continue;
+                } catch (const std::runtime_error&) {
+                    // Use the interoperable copy-compatible layout if UAV sharing fails.
+                }
+            }
             resources_[i] = texture(device_.Get(), extent_, formats[i], flags,
                                     D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_FLAG_SHARED);
-        result_ = texture(device_.Get(), extent_, formats[output], D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        }
+        result_ = direct_output_ ? resources_[output] :
+                  texture(device_.Get(), extent_, formats[output], D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         check_hr(device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence_)), "Create shared frame fence");
         if (!completed_event_.get()) throw std::runtime_error("Could not create the GPU completion event");
@@ -91,6 +104,7 @@ public:
         channel.jitter_count = jitter_count_;
         channel.jitter = jitter_;
         channel.effective = fsr_.effective() == Backend::fsr4 ? BackendChoice::fsr4 : BackendChoice::fsr31;
+        channel.direct_output = direct_output_ ? 1u : 0u;
         for (size_t i = 0; i < resources_.size(); ++i)
             channel.texture_handles[i] = share(resources_[i].Get(), i);
         channel.fence_handle = share(fence_.Get(), texture_count);
@@ -109,17 +123,18 @@ public:
                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         const Frame frame{request.sequence, 1, extent_, extent_, jitter_[request.jitter_phase],
                           request.delta_ms, request.reset != 0};
-        fsr_.record(list, {resources_[color].Get(), resources_[depth].Get(), resources_[motion].Get(), result_.Get()},
-                    frame, request.near_plane, request.far_plane, request.vertical_fov, 0.f);
+        dispatch(list, frame, request.near_plane, request.far_plane, request.vertical_fov);
         for (size_t i = color; i <= motion; ++i)
             transition(list, resources_[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                        D3D12_RESOURCE_STATE_COMMON);
         if (profile) list->EndQuery(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        transition(list, result_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-        list->CopyResource(resources_[output].Get(), result_.Get());
-        transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        transition(list, result_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (!direct_output_) {
+            transition(list, result_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyResource(resources_[output].Get(), result_.Get());
+            transition(list, resources_[output].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+            transition(list, result_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
         if (profile) {
             list->EndQuery(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
             list->ResolveQueryData(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, timing_buffer_.Get(), 0);
@@ -153,13 +168,23 @@ public:
         const auto* ticks = static_cast<const uint64_t*>(data);
         WorkerTiming timing{};
         if (ticks[0] <= ticks[1] && ticks[1] <= ticks[2])
-            timing = {completed_, gpu_ms(ticks[1] - ticks[0]), gpu_ms(ticks[2] - ticks[1])};
+            timing = {completed_, gpu_ms(ticks[1] - ticks[0]), direct_output_ ? 0.f : gpu_ms(ticks[2] - ticks[1])};
         const D3D12_RANGE written{0, 0};
         timing_buffer_->Unmap(0, &written);
         return timing;
     }
 
 private:
+    void dispatch(ID3D12GraphicsCommandList* list, const Frame& frame, float near_plane, float far_plane, float fov)
+    {
+        if (direct_output_)
+            transition(list, result_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        fsr_.record(list, {resources_[color].Get(), resources_[depth].Get(), resources_[motion].Get(), result_.Get()},
+                    frame, near_plane, far_plane, fov, 0.f);
+        if (direct_output_)
+            transition(list, result_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    }
+
     float gpu_ms(uint64_t ticks) const { return static_cast<float>(1000.0 * double(ticks) / double(frequency_)); }
 
     void setup_timestamps()
@@ -201,8 +226,7 @@ private:
             view.ptr += stride;
         }
         const Frame frame{0, 0, extent_, extent_, jitter_[0], 16.67f, true};
-        fsr_.record(list, {resources_[color].Get(), resources_[depth].Get(), resources_[motion].Get(), result_.Get()},
-                    frame, .1f, 100.f, 1.f, 0.f);
+        dispatch(list, frame, .1f, 100.f, 1.f);
         for (size_t i = color; i <= motion; ++i)
             transition(list, resources_[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                        D3D12_RESOURCE_STATE_COMMON);
@@ -230,6 +254,7 @@ private:
     ComPtr<ID3D12QueryHeap> timestamps_;
     ComPtr<ID3D12Resource> timing_buffer_;
     uint64_t frequency_{};
+    bool direct_output_{};
     Handle completed_event_{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     std::array<Vec2, max_jitter_phases> jitter_{};
     uint32_t jitter_count_{};

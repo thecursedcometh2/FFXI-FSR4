@@ -40,6 +40,7 @@ public:
         worker_samples_ = 0;
         dispatch_ms_ = copy_ms_ = 0;
         gpu_timing_logged_ = false;
+        force_copies_ = false;
         previous_ = {};
     }
 
@@ -83,7 +84,9 @@ public:
                                      requested == L"FSR4" ? BackendChoice::fsr4 : BackendChoice::automatic;
                 if (requested != L"Auto" && requested != L"FSR31" && requested != L"FSR4")
                     throw std::runtime_error("Invalid Backend in runtime.ini");
-                session_ = std::make_unique<Session>(device.Get(), folder / "ffxi-fsr-runtime.exe", extent, backend);
+                const bool shared_uav = !force_copies_ &&
+                    GetPrivateProfileIntW(L"FSR", L"SharedUav", 1, ini.c_str()) != 0;
+                session_ = std::make_unique<Session>(device.Get(), folder / "ffxi-fsr-runtime.exe", extent, backend, shared_uav);
                 extent_ = extent;
                 launch_time_ = now;
                 return nullptr;
@@ -91,13 +94,27 @@ public:
             if (extent != extent_ || !session_->belongs_to(device.Get()))
                 throw std::runtime_error("Scene size or graphics device changed");
             if (!guides_) {
-                if (!session_->poll()) {
-                    if (now - launch_time_ > std::chrono::seconds(30))
-                        throw std::runtime_error("AMD runtime startup exceeded 30 seconds");
+                try {
+                    if (!session_->poll()) {
+                        if (now - launch_time_ > std::chrono::seconds(30))
+                            throw std::runtime_error("AMD runtime startup exceeded 30 seconds");
+                        return nullptr;
+                    }
+                    guides_ = std::make_unique<Guides>(device.Get(), *session_, extent_);
+                } catch (const std::exception& error) {
+                    if (!session_->use_shared_uavs()) throw;
+                    char line[300];
+                    std::snprintf(line, sizeof(line), "Experimental FSR retrying with texture copies: %s", error.what());
+                    reshade::log::message(reshade::log::level::warning, line);
+                    session_.reset();
+                    force_copies_ = true;
                     return nullptr;
                 }
-                guides_ = std::make_unique<Guides>(device.Get(), *session_, extent_);
                 profile_ = std::make_unique<GuideProfile>(device.Get());
+                char sharing[100];
+                std::snprintf(sharing, sizeof(sharing), "Experimental FSR shared textures: direct inputs=%u/3, output=%s",
+                              guides_->direct_inputs(), session_->direct_output() ? "direct" : "copy");
+                reshade::log::message(reshade::log::level::info, sharing);
                 reshade::log::message(reshade::log::level::info,
                     session_->backend() == BackendChoice::fsr4 ? "Experimental FSR 4 Native AA ready"
                                                               : "Experimental FSR 3.1 Native AA ready");
@@ -239,6 +256,7 @@ private:
     bool enabled_{};
     bool first_completed_{};
     bool gpu_timing_logged_{};
+    bool force_copies_{};
     unsigned worker_samples_{};
     double dispatch_ms_{}, copy_ms_{};
     bool reset_ = true;
