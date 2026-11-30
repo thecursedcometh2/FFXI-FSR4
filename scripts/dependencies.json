@@ -1,0 +1,23 @@
+{
+  "amd": {
+    "repository": "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK",
+    "tag": "v2.4.0",
+    "commit": "7539ae8b6568ad29ed78a753404351daf3b5cca7",
+    "headersAndLicense": {
+      "Kits/FidelityFX/api/include/ffx_api.h": "4d9dcf243ef5efbf03340a02f16b51a22053243a22e8a9a0b3ce91c26982b4bf",
+      "Kits/FidelityFX/api/include/ffx_api_types.h": "53f07c113a9ba493f297656e4481b6539aed0afc9f3cc8da682aa477d270c46c",
+      "Kits/FidelityFX/api/include/dx12/ffx_api_dx12.h": "c9afbc3c4c673723e9e5369a666f0ff54560543b5a93537f8ff453bf1c3bf530",
+      "Kits/FidelityFX/upscalers/include/ffx_upscale.h": "13091e7fe5fd9c82b1fb7c044b9f08f664d9653f599d2ea500738709236fca4d",
+      "docs/license.md": "410f9c138e766e846acf2dc93db768198def0293a017d7e3296815b451688dbe"
+    },
+    "runtime": {
+      "Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+      "Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
+    }
+  },
+  "reshade": {
+    "repository": "crosire/reshade",
+    "tag": "v6.7.3",
+    "commit": "4a50d1eddace85734871d91792ff214f13f66c01"
+  }
+}
